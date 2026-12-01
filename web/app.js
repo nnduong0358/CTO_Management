@@ -1,0 +1,909 @@
+"use strict";
+
+const $ = (selector, root = document) => root.querySelector(selector);
+const content = $("#content");
+const dialog = $("#dialog");
+const dialogForm = $("#dialog-form");
+const labels = {
+  project: "Dự án", person: "Nhân sự", goal: "Mục tiêu", assignment: "Phân công",
+  risk: "Rủi ro", review: "Đánh giá", milestone: "Cột mốc",
+};
+const states = { planned: "Lên kế hoạch", active: "Đang thực hiện", hold: "Tạm dừng", closed: "Đã đóng" };
+const roles = { backend: "Dev Backend", frontend: "Dev Frontend", tester: "Tester", si: "SI", manager: "Manager", other: "Khác" };
+const goalTypes = { delivery: "Mục tiêu dự án", technical: "Mục tiêu kỹ thuật" };
+const riskStates = { open: "Đang theo dõi", mitigating: "Đang xử lý", resolved: "Đã xử lý" };
+const reviewTypes = { project: "Dự án", person: "Nhân sự" };
+const actionNames = { create: "Thêm", update: "Chỉnh sửa", delete: "Xóa mềm", close: "Đóng", reopen: "Mở lại", transfer: "Điều chuyển", undo: "Hoàn tác" };
+const fieldNames = {
+  name: "Tên", status: "Trạng thái", note: "Ghi chú / nhận xét", purpose: "Mục đích",
+  parent_id: "Dự án cha", project_id: "Dự án", person_id: "Nhân sự", owner_id: "Phụ trách",
+  role: "Vai trò", start: "Bắt đầu", end: "Kết thúc", progress: "Tiến độ", due: "Hạn",
+  type: "Loại", date: "Ngày", score: "Điểm", likelihood: "Khả năng", impact: "Ảnh hưởng",
+  mitigation: "Phương án xử lý", email: "Email",
+};
+const titles = { home: "Tổng quan", projects: "Dự án", people: "Nhân sự", history: "Lịch sử",
+  reports: "Báo cáo Excel", backup: "Sao lưu & dữ liệu" };
+const tabs = { overview: "Tổng quan", goals: "Mục tiêu", team: "Nhân sự", risks: "Rủi ro",
+  reviews: "Đánh giá", timeline: "Dòng thời gian" };
+const projectFilter = { query: "", status: "open" };
+const historyFilter = { project: "", action: "" };
+let state;
+let byId = new Map();
+let grouped = {};
+let byProject = new Map();
+let glance = new Map();
+let dialogAction;
+let toastTimer;
+let backupSettings;
+let backupLoading = false;
+
+function esc(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (char) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+  })[char]);
+}
+const dateLabel = (day) => day ? new Intl.DateTimeFormat("vi-VN", { dateStyle: "medium", timeZone: "UTC" }).format(new Date(`${day}T00:00:00Z`)) : "—";
+const timeLabel = (timestamp) => new Date(timestamp).toLocaleString("vi-VN", { dateStyle: "short", timeStyle: "short" });
+const text = (value) => esc(value || "—");
+const name = (id) => byId.get(id)?.data.name || "—";
+const personLink = (id) => `<a href="#/people/${esc(id)}">${esc(name(id))}</a>`;
+const projectLink = (id, tab = "") => `<a href="#/projects/${esc(id)}${tab ? "/" + tab : ""}">${esc(name(id))}</a>`;
+const sorted = (rows) => [...rows].sort((a, b) => a.data.name.localeCompare(b.data.name, "vi"));
+const dateSorted = (rows) => [...rows].reverse().sort((a, b) => (b.data.date || b.data.start).localeCompare(a.data.date || a.data.start));
+const relevant = (id, kind) => byProject.get(id)?.get(kind) || [];
+const isCurrent = (a) => a.start <= state.today && (!a.end || state.today < a.end);
+const isLate = (g) => g.due && g.due < state.today && g.progress < 100;
+const severity = (r) => r.impact * r.likelihood;
+const isHigh = (r) => r.status !== "resolved" && severity(r) >= 15;
+const badge = (value, tone = "") => `<span class="pill ${tone}">${esc(value)}</span>`;
+const statusBadge = (status) => badge(states[status], status);
+const button = (caption, command, args = {}, style = "secondary") => {
+  const attributes = Object.entries(args).map(([key, value]) => ` data-${key}="${esc(value)}"`).join("");
+  return `<button type="button" class="button ${style}" data-command="${command}"${attributes}>${esc(caption)}</button>`;
+};
+const panel = (title, body, actions = "", subtitle = "") => `<section class="panel">
+  <div class="panel-head"><div><h2>${esc(title)}</h2>${subtitle ? `<p>${esc(subtitle)}</p>` : ""}</div>${actions}</div>
+  ${body}</section>`;
+const empty = (caption, info = "", action = "") => `<div class="empty"><p class="empty-title">${esc(caption)}</p>
+  ${info ? `<p>${esc(info)}</p>` : ""}${action}</div>`;
+const section = (html) => `<div class="panel-body">${html}</div>`;
+const list = (rows) => `<ul class="list">${rows.join("")}</ul>`;
+const listRow = (body, actions = "") => `<li class="list-row"><div class="stack">${body}</div>${actions ? `<div class="actions">${actions}</div>` : ""}</li>`;
+const progress = (value) => value === null ? '<span class="muted text-small">Chưa có mục tiêu</span>' :
+  `<span class="progress"><progress max="100" value="${value}" aria-label="Tiến độ"></progress><strong>${value}%</strong></span>`;
+
+async function api(path, data, download = false) {
+  const headers = { "X-CTO-Workspace": "1" };
+  const options = { headers };
+  if (data !== undefined) {
+    options.method = "POST";
+    options.body = JSON.stringify(data);
+    headers["Content-Type"] = "application/json";
+  }
+  const response = await fetch(`/api/${path}`, options);
+  if (!response.ok) {
+    const problem = await response.json().catch(() => ({}));
+    throw new Error(problem.error || "Không thể hoàn tất thao tác.");
+  }
+  return download ? response : response.json();
+}
+
+async function refresh() {
+  state = await api("state");
+  byId = new Map(state.records.map((row) => [row.id, row]));
+  grouped = Object.fromEntries(Object.keys(labels).map((kind) => [kind, []]));
+  byProject = new Map();
+  glance = new Map();
+  for (const row of byId.values()) {
+    if (row.deleted) continue;
+    grouped[row.kind].push(row);
+    const project = row.data.project_id;
+    if (!project) continue;
+    if (!byProject.has(project)) byProject.set(project, new Map());
+    const group = byProject.get(project);
+    if (!group.has(row.kind)) group.set(row.kind, []);
+    group.get(row.kind).push(row);
+  }
+  for (const row of grouped.project) {
+    const goals = relevant(row.id, "goal");
+    glance.set(row.id, {
+      progress: goals.length ? Math.round(goals.reduce((sum, g) => sum + g.data.progress, 0) / goals.length) : null,
+      personCount: new Set(relevant(row.id, "assignment").filter((a) => isCurrent(a.data)).map((a) => a.data.person_id)).size,
+      riskCount: relevant(row.id, "risk").filter((r) => isHigh(r.data)).length,
+    });
+  }
+}
+
+function heading(title, description, actions = "", hero = false) {
+  return `<div class="page-title${hero ? " hero" : ""}"><div><h1>${esc(title)}</h1>
+    ${description ? `<p class="record-text">${esc(description)}</p>` : ""}</div>
+    ${actions ? `<div class="title-actions">${actions}</div>` : ""}</div>`;
+}
+
+function lineage(id) {
+  const rows = [];
+  while (id) {
+    const row = byId.get(id);
+    if (!row) break;
+    rows.unshift(row);
+    id = row.data.parent_id;
+  }
+  return rows;
+}
+
+function tree(rows, root = null, match = () => true, maxDepth = Infinity) {
+  const children = new Map();
+  for (const row of sorted(rows)) {
+    const key = row.data.parent_id;
+    if (!children.has(key)) children.set(key, []);
+    children.get(key).push(row);
+  }
+  const visible = new Set();
+  for (const row of rows) {
+    if (!match(row)) continue;
+    for (const parent of lineage(row.id).reverse()) {
+      if (visible.has(parent.id)) break;
+      visible.add(parent.id);
+    }
+  }
+  const branch = (parent, depth) => {
+    if (depth >= maxDepth) return "";
+    const listItems = (children.get(parent) || []).filter((row) => visible.has(row.id));
+    if (!listItems.length) return "";
+    return `<ul${depth === 0 ? ' class="tree"' : ""}>${listItems.map((row) => `<li>
+      <div class="tree-row">
+        <div class="tree-info"><span class="nav-symbol folder" aria-hidden="true"></span><div>
+          <a class="link-strong" href="#/projects/${row.id}">${esc(row.data.name)}</a>
+          ${depth === 0 ? `<span class="tree-subtitle">${esc(row.data.purpose)}</span>` : ""}
+        </div></div>
+        <div>${statusBadge(row.data.status)}</div><div>${progress(glance.get(row.id).progress)}</div>
+      </div>${branch(row.id, depth + 1)}</li>`).join("")}</ul>`;
+  };
+  const html = branch(root, 0);
+  return html ? `<div class="tree-area">${html}</div>` : empty("Không có dự án trong danh sách");
+}
+
+function metric(title, number, caption, symbol, color = "") {
+  return `<article class="card metric"><div class="metric-top"><span class="metric-icon ${color}" aria-hidden="true">${symbol}</span>${title}</div>
+    <strong>${number}</strong><small>${caption}</small></article>`;
+}
+
+function attention(title, rows, tab, tone, info) {
+  return `<div class="attention"><div class="status-line"><span class="attention-label">${title}</span>${badge(rows.length, tone)}</div>
+    ${rows.length ? `<ul class="attention-list">${rows.slice(0, 5).map((row) => `<li>
+      <strong>${esc(row.data.name)}</strong><span>${projectLink(row.data.project_id, tab)}</span></li>`).join("")}</ul>`
+      : `<span class="muted text-small">${info}</span>`}</div>`;
+}
+
+function dashboard() {
+  const open = grouped.project.filter((row) => row.data.status !== "closed");
+  const openIds = new Set(open.map((row) => row.id));
+  const late = grouped.goal.filter((row) => openIds.has(row.data.project_id) && isLate(row.data))
+    .sort((a, b) => a.data.due.localeCompare(b.data.due));
+  const risks = grouped.risk.filter((row) => openIds.has(row.data.project_id) && isHigh(row.data))
+    .sort((a, b) => severity(b.data) - severity(a.data));
+  const active = open.filter((row) => row.data.status === "active").length;
+  const assigned = new Set(grouped.assignment.filter((row) => openIds.has(row.data.project_id) && isCurrent(row.data))
+    .map((row) => row.data.person_id)).size;
+  const projectBody = open.length ? tree(grouped.project, null, (row) => openIds.has(row.id), 3) :
+    empty("Chưa có dự án đang mở", "Thêm dự án để theo dõi mục tiêu, tiến độ và nhân sự.",
+      button("+ Dự án mới", "edit", { kind: "project" }));
+  return heading("Tổng quan điều hành", "Theo dõi dự án, nhân sự và rủi ro kỹ thuật trong một không gian.", button("+ Dự án mới", "edit", { kind: "project" }, "primary"), true) +
+    `<div class="metrics">
+      ${metric("Dự án đang mở", open.length, `${active} đang thực hiện`, "▤")}
+      ${metric("Nhân sự đang tham gia", assigned, `${grouped.person.length} trong danh bạ`, "♙", "green")}
+      ${metric("Mục tiêu quá hạn", late.length, "Thuộc dự án đang mở", "◷", "orange")}
+      ${metric("Rủi ro cao", risks.length, "Điểm ≥ 15 · chưa xử lý xong", "!", "red")}
+    </div>
+    <div class="dashboard-grid"><div>
+      ${panel("Danh mục dự án", projectBody, '<a class="link-strong text-small" href="#/projects">Tất cả dự án</a>', "Tiến độ theo các mục tiêu của từng dự án")}
+      ${panel("Hoạt động gần đây", timeline(state.events.slice(-3), false), '<a class="link-strong text-small" href="#/history">Xem lịch sử</a>')}
+    </div><div>
+      ${panel("Cần theo dõi", attention("Mục tiêu quá hạn", late, "warn", "Không có mục tiêu quá hạn.") +
+        attention("Rủi ro cao", risks, "high", "Không có rủi ro ở mức cao."))}
+      ${panel("Cột mốc sắp tới", upcoming(openIds))}
+    </div></div>`;
+}
+
+function upcoming(openIds) {
+  const rows = grouped.milestone.filter((row) => openIds.has(row.data.project_id) && row.data.date >= state.today)
+    .sort((a, b) => a.data.date.localeCompare(b.data.date)).slice(0, 4);
+  return rows.length ? list(rows.map((row) => listRow(`<h3>${esc(row.data.name)}</h3>
+    <p class="muted text-small">${dateLabel(row.data.date)} · ${projectLink(row.data.project_id, "timeline")}</p>`))) :
+    empty("Chưa có cột mốc sắp tới");
+}
+
+function projectsPage() {
+  return heading("Dự án", "Quản lý danh mục dự án theo cấu trúc cha – con.",
+    button("+ Dự án mới", "edit", { kind: "project" }, "primary")) +
+    `<section class="panel"><div class="toolbar">
+      <label class="control">Tìm dự án<input id="project-query" type="search" value="${esc(projectFilter.query)}" placeholder="Tên hoặc mục đích"></label>
+      <label class="control">Trạng thái<select id="project-status" aria-label="Trạng thái">${options({ all: "Tất cả", open: "Đang mở", ...states }, projectFilter.status)}</select></label>
+    </div><div id="project-tree">${filteredTree()}</div></section>`;
+}
+
+function filteredTree() {
+  const query = projectFilter.query.trim().toLocaleLowerCase("vi");
+  return tree(grouped.project, null, ({ data }) => {
+    const status = projectFilter.status;
+    return (status === "all" || (status === "open" ? data.status !== "closed" : data.status === status)) &&
+      `${data.name} ${data.purpose}`.toLocaleLowerCase("vi").includes(query);
+  });
+}
+
+function editActions(row) {
+  return button("Sửa", "edit", { id: row.id }, "secondary compact") +
+    button("Xóa mềm", "record-action", { id: row.id, action: "delete" }, "danger compact");
+}
+
+function newIn(kind, project, title) {
+  return button(title, "edit", { kind, project }, "primary");
+}
+
+function detailProject(row, tab) {
+  const id = row.id;
+  const data = row.data;
+  const selected = Object.hasOwn(tabs, tab) ? tab : "overview";
+  const tabBar = Object.entries(tabs).map(([key, label]) => `<a href="#/projects/${id}/${key}"
+    ${key === selected ? 'aria-current="page"' : ""}>${label}</a>`).join("");
+  const crumbs = lineage(data.parent_id).map((parent) => `<span>/</span> ${projectLink(parent.id)}`).join("");
+  const edit = button("Sửa dự án", "edit", { id }) + (data.status === "closed" ?
+    button("Mở lại", "record-action", { id, action: "reopen" }) :
+    button("Đóng dự án", "record-action", { id, action: "close" }));
+  const bodies = {
+    overview: () => projectOverview(row),
+    goals: () => projectGoals(id),
+    team: () => projectTeam(id),
+    risks: () => projectRisks(id),
+    reviews: () => projectReviews(id),
+    timeline: () => projectTimeline(id),
+  };
+  return `<div class="link-breadcrumbs"><a href="#/projects">Dự án</a>${crumbs}</div>` +
+    heading(data.name, data.purpose, edit) + `<nav class="tabs" aria-label="Nội dung dự án">${tabBar}</nav>` + bodies[selected]();
+}
+
+function projectOverview(row) {
+  const id = row.id;
+  const metrics = glance.get(id);
+  const review = dateSorted(relevant(id, "review").filter((item) => item.data.type === "project"))[0];
+  const children = grouped.project.some((project) => project.data.parent_id === id);
+  return `<div class="dual"><div>
+    ${panel("Hồ sơ dự án", section(`<div class="summary-block"><h3>Mục đích</h3><p class="record-text">${esc(row.data.purpose)}</p></div>
+      <div class="summary-block"><h3>Ghi chú</h3><p class="record-text muted">${text(row.data.note)}</p></div>`), statusBadge(row.data.status))}
+    ${panel("Dự án con", children ? tree(grouped.project, id) : empty("Chưa có dự án con"),
+      button("+ Dự án con", "edit", { kind: "project", project: id }))}
+  </div><div>
+    ${panel("Tiến độ và nhân sự", section(`<div class="summary-block"><a href="#/projects/${id}/goals">Tiến độ mục tiêu</a>${progress(metrics.progress)}</div>
+      <div class="summary-block"><a href="#/projects/${id}/team">Nhân sự đang phân công</a><p>${metrics.personCount}</p></div>
+      <div class="summary-block"><a href="#/projects/${id}/risks">Rủi ro cao chưa xử lý xong</a><p>${metrics.riskCount}</p></div>
+      <div class="summary-block"><a href="#/projects/${id}/reviews">Đánh giá dự án gần nhất</a><p>${review ? `${review.data.score}/5 · ${dateLabel(review.data.date)}` : "Chưa có đánh giá"}</p></div>`))}
+  </div></div>`;
+}
+
+function projectGoals(id) {
+  const rows = relevant(id, "goal");
+  return panel("Mục tiêu dự án và kỹ thuật", rows.length ? list(rows.map((row) => {
+    const g = row.data;
+    return listRow(`<div class="status-line"><h3>${esc(g.name)}</h3>${badge(goalTypes[g.type], "info")}${isLate(g) ? badge("Quá hạn", "warn") : ""}</div>
+      ${progress(g.progress)}<p class="muted text-small">Hạn hoàn thành · ${dateLabel(g.due)}</p>
+      ${g.note ? `<p class="record-text">${esc(g.note)}</p>` : ""}`, editActions(row));
+  })) : empty("Chưa có mục tiêu", "Thêm mục tiêu lớn hoặc mục tiêu kỹ thuật để theo dõi tiến độ."),
+  newIn("goal", id, "+ Mục tiêu"), "Tiến độ dự án là trung bình của các mục tiêu trực tiếp.");
+}
+
+function assignmentList(rows, showPerson) {
+  if (!rows.length) return empty("Chưa có phân công");
+  return list(dateSorted(rows).map((row) => {
+    const a = row.data;
+    const current = isCurrent(a);
+    const next = a.start > state.today;
+    const canTransfer = current || next;
+    return listRow(`<div class="status-line"><h3>${showPerson ? personLink(a.person_id) : projectLink(a.project_id)}</h3>
+      ${badge(roles[a.role], "info")}${badge(current ? "Hiện tại" : next ? "Sắp tới" : "Đã kết thúc", current ? "success" : "")}</div>
+      <p class="muted text-small">${dateLabel(a.start)} → ${a.end ? dateLabel(a.end) : "Không giới hạn"}</p>
+      ${a.note ? `<p class="record-text">${esc(a.note)}</p>` : ""}`,
+    (canTransfer ? button("Điều chuyển", "transfer", { id: row.id }, "secondary compact") : "") + editActions(row));
+  }));
+}
+
+function projectTeam(id) {
+  const rows = relevant(id, "assignment");
+  return panel("Phân công nhân sự", assignmentList(rows, true), newIn("assignment", id, "+ Phân công"),
+    "Vai trò được gắn theo từng dự án và khoảng thời gian.");
+}
+
+function projectRisks(id) {
+  const rows = [...relevant(id, "risk")].sort((a, b) => Number(a.data.status === "resolved") -
+    Number(b.data.status === "resolved") || severity(b.data) - severity(a.data));
+  return panel("Rủi ro hệ thống", rows.length ? list(rows.map((row) => {
+    const r = row.data;
+    return listRow(`<div class="status-line"><h3>${esc(r.name)}</h3>${badge(`${severity(r)}/25`, isHigh(r) ? "high" : "")}${badge(riskStates[r.status])}</div>
+      <p class="muted text-small">Khả năng ${r.likelihood} × Ảnh hưởng ${r.impact}${r.owner_id ? ` · ${personLink(r.owner_id)}` : ""}</p>
+      ${r.mitigation ? `<p class="record-text">${esc(r.mitigation)}</p>` : ""}
+      ${r.note ? `<p class="record-text muted">${esc(r.note)}</p>` : ""}`, editActions(row));
+  })) : empty("Chưa ghi nhận rủi ro"), newIn("risk", id, "+ Rủi ro"), "Điểm rủi ro bằng khả năng xảy ra nhân mức ảnh hưởng. Điểm từ 15 là mức cao.");
+}
+
+function reviewList(rows, showProject = false) {
+  return rows.length ? list(dateSorted(rows).map((row) => {
+    const r = row.data;
+    return listRow(`<div class="status-line"><h3>${r.person_id && !showProject ? personLink(r.person_id) : showProject ? projectLink(r.project_id, "reviews") : "Đánh giá dự án"}</h3>
+      ${badge(`${r.score}/5`, "info")}</div><p class="muted text-small">${dateLabel(r.date)}</p>
+      <p class="record-text">${esc(r.note)}</p>`, editActions(row));
+  })) : empty("Chưa có đánh giá");
+}
+
+function projectReviews(id) {
+  const rows = relevant(id, "review");
+  return panel("Đánh giá dự án", reviewList(rows.filter((row) => row.data.type === "project")),
+    button("+ Đánh giá dự án", "edit", { kind: "review", project: id, type: "project" }, "primary")) +
+    panel("Đánh giá nhân sự", reviewList(rows.filter((row) => row.data.type === "person")),
+    button("+ Đánh giá nhân sự", "edit", { kind: "review", project: id, type: "person" }, "primary"));
+}
+
+function projectTimeline(id) {
+  const rows = relevant(id, "milestone");
+  const milestones = rows.length ? list(dateSorted(rows).map((row) => listRow(
+    `<h3>${esc(row.data.name)}</h3><p class="muted text-small">${dateLabel(row.data.date)}</p>
+     ${row.data.note ? `<p class="record-text">${esc(row.data.note)}</p>` : ""}`, editActions(row)))) : empty("Chưa có cột mốc");
+  const events = state.events.filter((event) => relatedProjects(event).has(id));
+  return panel("Cột mốc dự án", milestones, newIn("milestone", id, "+ Cột mốc")) +
+    panel("Lịch sử thay đổi", timeline(events), "", "Mở chi tiết để xem dữ liệu trước và sau khi lưu hoặc hoàn tác.");
+}
+
+function peoplePage() {
+  const rows = sorted(grouped.person);
+  return heading("Nhân sự", "Danh bạ, phân công theo dự án và kết quả đánh giá.",
+    button("+ Nhân sự", "edit", { kind: "person" }, "primary")) +
+    panel("Danh bạ nhân sự", rows.length ? list(rows.map((row) => {
+      const initials = row.data.name.split(/\s+/).slice(-2).map((part) => part[0]).join("").toLocaleUpperCase("vi");
+      const assignments = grouped.assignment.filter((a) => a.data.person_id === row.id && isCurrent(a.data));
+      return listRow(`<div class="person-row"><span class="avatar" aria-hidden="true">${esc(initials)}</span>
+        <div><h3>${personLink(row.id)}</h3><p class="muted text-small">${esc(row.data.email || "Chưa có email")} ·
+        ${new Set(assignments.map((a) => a.data.project_id)).size} dự án hiện tại</p></div></div>`,
+      `<a class="button secondary compact" href="#/people/${row.id}">Xem hồ sơ</a>`);
+    })) : empty("Danh bạ đang trống", "Thêm nhân sự để phân công theo vai trò và thời gian."));
+}
+
+function detailPerson(row) {
+  const data = row.data;
+  const id = row.id;
+  const assignments = grouped.assignment.filter((a) => a.data.person_id === id);
+  const reviews = grouped.review.filter((r) => r.data.person_id === id);
+  const events = state.events.filter((event) => event.changes.some(({ before, after }) => [before, after]
+    .some((item) => item && (item.id === id || item.data.person_id === id))));
+  return '<div class="link-breadcrumbs"><a href="#/people">Nhân sự</a></div>' +
+    heading(data.name, data.email, editActions(row)) +
+    panel("Ghi chú", section(`<p class="record-text">${text(data.note)}</p>`)) +
+    panel("Phân công hiện tại và trước đây", assignmentList(assignments, false),
+      button("+ Phân công", "edit", { kind: "assignment", person: id }, "primary")) +
+    panel("Đánh giá nhân sự", reviewList(reviews, true),
+      button("+ Đánh giá", "edit", { kind: "review", type: "person", person: id }, "primary")) +
+    panel("Lịch sử liên quan", timeline(events));
+}
+
+function relatedProjects(event) {
+  return new Set(event.changes.flatMap(({ before, after }) => [before, after].flatMap((row) => {
+    if (!row) return [];
+    return row.kind === "project" ? [row.id, row.data.parent_id].filter(Boolean) : [row.data.project_id].filter(Boolean);
+  })));
+}
+
+function displayValue(key, row) {
+  const value = row?.data[key];
+  if (value === null || value === undefined || value === "") return "—";
+  if (key.endsWith("_id")) return name(value);
+  if (key === "role") return roles[value];
+  if (key === "status") return (row.kind === "project" ? states : riskStates)[value];
+  if (key === "type") return (row.kind === "goal" ? goalTypes : reviewTypes)[value];
+  if (["date", "due", "start", "end"].includes(key)) return dateLabel(value);
+  return key === "progress" ? `${value}%` : value;
+}
+
+function recordName(row) {
+  return row.data.name || (row.kind === "assignment" ? `${name(row.data.person_id)} · ${roles[row.data.role]}` :
+    row.kind === "review" ? (row.data.person_id ? name(row.data.person_id) : name(row.data.project_id)) : labels[row.kind]);
+}
+
+function diff(change) {
+  const { before, after } = change;
+  const diffs = Object.keys(after.data).filter((key) => before?.data[key] !== after.data[key]).map((key) =>
+    `<dt>${fieldNames[key]}</dt><dd class="before">${esc(displayValue(key, before))}</dd><dd class="after">${esc(displayValue(key, after))}</dd>`);
+  if (!before || before.deleted !== after.deleted) {
+    diffs.unshift(`<dt>Bản ghi</dt><dd class="before">${before ? before.deleted ? "Đã xóa mềm" : "Đang lưu" : "Chưa có"}</dd>
+      <dd class="after">${after.deleted ? "Đã xóa mềm" : "Đang lưu"}</dd>`);
+  }
+  return `<div class="diff"><h3>${esc(recordName(after))}</h3><dl>${diffs.join("")}</dl></div>`;
+}
+
+function timeline(events, detailed = true) {
+  if (!events.length) return empty("Chưa có thay đổi được ghi nhận");
+  return `<ol class="timeline">${[...events].reverse().map((event) => {
+    const first = event.changes[0].after;
+    const availableProjects = [...relatedProjects(event)].filter((id) => byId.has(id) && !byId.get(id).deleted && id !== first.id);
+    const currentlyApplicable = event.changes.every(({ after }) => {
+      const current = byId.get(after.id);
+      return current && current.deleted === after.deleted &&
+        Object.keys(after.data).every((key) => current.data[key] === after.data[key]);
+    });
+    const title = `${actionNames[event.action]} ${event.action === "transfer" ? "nhân sự" : labels[first.kind].toLocaleLowerCase("vi")}`;
+    return `<li class="timeline-item"><div class="timeline-head"><div><div class="timeline-title">${esc(title)} · ${esc(recordName(first))}</div>
+      <p><time datetime="${esc(event.at)}">${esc(timeLabel(event.at))}</time>${availableProjects.length ? ` · ${availableProjects.map((id) => projectLink(id, "timeline")).join(", ")}` : ""}</p></div></div>
+      ${detailed ? `<details><summary>Chi tiết thay đổi</summary>${event.changes.map(diff).join("")}
+        ${currentlyApplicable ? button(event.action === "delete" ? "Khôi phục" : "Hoàn tác mốc này", "undo", { id: event.id }, "secondary compact") :
+         '<p>Bản ghi có thay đổi mới hơn.</p>'}</details>` : ""}</li>`;
+  }).join("")}</ol>`;
+}
+
+function historyPage() {
+  return heading("Lịch sử", "Xem lại thay đổi, khôi phục bản ghi và hoàn tác theo từng mốc.") +
+    `<section class="panel"><div class="toolbar">
+      <label class="control">Dự án<select id="history-project" aria-label="Dự án">${options(projectOptions(), historyFilter.project, "Tất cả dự án")}</select></label>
+      <label class="control">Thao tác<select id="history-action" aria-label="Thao tác">${options({ "": "Tất cả thao tác", ...actionNames }, historyFilter.action)}</select></label>
+    </div><div id="history-items">${filteredHistory()}</div></section>`;
+}
+
+function filteredHistory() {
+  return timeline(state.events.filter((event) => (!historyFilter.action || event.action === historyFilter.action) &&
+    (!historyFilter.project || relatedProjects(event).has(historyFilter.project))));
+}
+
+function options(values, selected, placeholder) {
+  return (placeholder !== undefined ? `<option value="">${esc(placeholder)}</option>` : "") +
+    Object.entries(values).map(([value, label]) => `<option value="${esc(value)}"${String(selected ?? "") === value ? " selected" : ""}>${esc(label)}</option>`).join("");
+}
+
+function projectOptions(filter = () => true) {
+  return Object.fromEntries(sorted(grouped.project).filter(filter).map((row) => [row.id,
+    lineage(row.id).map((parent) => parent.data.name).join(" / ")]));
+}
+function personOptions() {
+  return Object.fromEntries(sorted(grouped.person).map((row) => [row.id, row.data.name]));
+}
+
+function reportsPage() {
+  const projects = Object.entries(projectOptions());
+  return heading("Báo cáo Excel", "Xuất báo cáo tổng hợp, theo dự án hoặc theo nhân sự.") +
+    `<div class="settings-grid">${panel("Phạm vi báo cáo", section(`<form id="report-form" class="form-stack">
+      <label class="control">Loại báo cáo<select name="scope" aria-label="Loại báo cáo">${options({ all: "Tổng hợp toàn bộ", projects: "Một hoặc nhiều dự án", people: "Nhân sự" }, "all")}</select></label>
+      <fieldset id="report-projects" hidden><legend>Chọn dự án</legend>
+        <div class="stack">${projects.length ? projects.map(([id, project]) =>
+          `<label class="check"><input type="checkbox" name="projects" value="${id}">${esc(project)}</label>`).join("") : '<p class="muted">Chưa có dự án để chọn.</p>'}</div>
+        <label class="check"><input type="checkbox" name="children" checked>Gồm toàn bộ dự án con</label>
+      </fieldset>
+      <label id="report-person" class="control" hidden>Nhân sự<select name="person" aria-label="Nhân sự">${options(personOptions(), "", "Tất cả nhân sự")}</select></label>
+      <p class="form-error" id="report-error" hidden role="alert"></p>
+      <div class="actions"><button class="button primary">Tải báo cáo .xlsx</button></div>
+    </form>`))}
+    ${panel("Nội dung báo cáo", section(`<div class="summary-block"><h3>Dự án</h3><p class="muted">Mục đích, ghi chú, tiến độ, mục tiêu, rủi ro và cột mốc.</p></div>
+      <div class="summary-block"><h3>Nhân sự</h3><p class="muted">Danh bạ, phân công theo thời gian và kết quả đánh giá.</p></div>
+      <div class="summary-block"><h3>Dữ liệu báo cáo</h3><p class="muted">Gồm dự án đã đóng và các phân công đã kết thúc. Tiến độ dùng trung bình các mục tiêu trực tiếp.</p></div>`))}
+    </div>`;
+}
+
+function driveGuide() {
+  return `<details ${backupSettings.drive_configured ? "" : "open"}>
+    <summary class="link-strong">Hướng dẫn thiết lập Google Drive</summary>
+    <ol class="guide">
+      <li>Vào <a href="https://console.cloud.google.com/" target="_blank" rel="noreferrer">Google Cloud Console</a> và tạo một dự án hoặc chọn dự án bạn quản lý.</li>
+      <li>Trong <strong>APIs &amp; Services → Library</strong>, tìm <strong>Google Drive API</strong> và bật API.</li>
+      <li>Mở <strong>Google Auth Platform</strong>, thiết lập Branding và Audience. Nếu chọn External và còn ở Testing, thêm tài khoản Google của bạn vào Test users.</li>
+      <li>Ở mục <strong>Data Access</strong>, thêm phạm vi <code>https://www.googleapis.com/auth/drive.file</code>. Trong <strong>Clients</strong>, tạo OAuth client loại <strong>Desktop app</strong> rồi tải JSON.</li>
+      <li>Chọn tệp JSON ở dưới và bấm <strong>Lưu cài đặt</strong>. Sau đó bấm <strong>Kết nối Google Drive</strong> và chấp thuận quyền truy cập.</li>
+      <li>Bấm <strong>Sao lưu ngay</strong> để kiểm tra. Tệp <code>cto-*.json</code> sẽ xuất hiện ở My Drive. Google có thể yêu cầu kết nối lại sau 7 ngày khi ứng dụng External còn ở chế độ Testing.</li>
+    </ol>
+  </details>`;
+}
+
+function backupPage() {
+  if (backupLoading) return heading("Sao lưu & dữ liệu", "") + '<p class="loading">Đang đọc cài đặt…</p>';
+  if (!backupSettings) return heading("Sao lưu & dữ liệu", "") + empty("Không đọc được cài đặt sao lưu", "", button("Thử lại", "reload-backup"));
+  const config = backupSettings;
+  return heading("Sao lưu & dữ liệu", "Di chuyển dữ liệu hoặc thiết lập sao lưu hằng ngày.") +
+    `<div class="settings-grid"><div>
+      ${panel("Sao lưu hằng ngày", section(`<form id="backup-form" class="form-stack">
+        <label class="check"><input type="checkbox" name="enabled"${config.enabled ? " checked" : ""}>Tự động sao lưu hằng ngày khi công cụ chạy</label>
+        <label class="control">Nơi lưu<select name="destination" aria-label="Nơi lưu">${options({ folder: "Thư mục trên máy", drive: "Google Drive" }, config.destination)}</select></label>
+        <div id="backup-folder" ${config.destination === "folder" ? "" : "hidden"}><label class="control">Đường dẫn thư mục
+          <input name="folder" value="${esc(config.folder)}" placeholder="Để trống để dùng thư mục mặc định">
+          <span class="help">Thư mục mặc định</span><code class="path">${esc(config.default_folder)}</code></label></div>
+        <div id="backup-drive" class="form-stack" ${config.destination === "drive" ? "" : "hidden"}>
+          <div class="status-line">${badge(config.drive_connected ? "Đã kết nối" : "Chưa kết nối", config.drive_connected ? "success" : "warn")}
+          ${config.drive_configured ? button(config.drive_connected ? "Kết nối lại" : "Kết nối Google Drive", "connect-drive", {}, "secondary compact") : ""}
+          ${config.drive_configured ? button("Gỡ cấu hình Drive", "disconnect-drive", {}, "secondary compact") : ""}</div>
+          ${config.oauth_error ? `<p class="error-box">${esc(config.oauth_error)}</p>` : ""}
+          ${driveGuide()}
+          <label class="control">${config.drive_configured ? "Thay tệp OAuth Desktop app" : "Tệp OAuth Desktop app"}<input name="client" type="file" accept="application/json,.json"></label>
+        </div>
+        <p id="backup-error" class="form-error" role="alert" hidden></p>
+        <div class="actions"><button class="button primary">Lưu cài đặt</button>${button("Sao lưu ngay", "run-backup")}</div>
+      </form>`) + section(`<div class="summary-block"><div class="status-line"><h3>Sao lưu gần nhất</h3>
+        ${button("Làm mới trạng thái", "reload-backup", {}, "secondary compact")}</div>
+        ${config.last ? `<p class="muted">${esc(timeLabel(config.last.at))}</p><code class="path">${esc(config.last.location)}</code>` :
+          '<p class="muted">Chưa có bản sao lưu.</p>'}
+        ${config.error ? `<p class="error-box">${esc(config.error)}</p>` : ""}</div>`))}
+    </div><div>
+      ${panel("Xuất và nhập dữ liệu", section(`<div class="form-stack"><p class="muted">Tệp JSON chứa toàn bộ dữ liệu, lịch sử và các mục đã xóa mềm.</p>
+        <div class="actions">${button("Xuất dữ liệu JSON", "export-data")}${button("Nhập và ghi đè", "import-data", {}, "danger")}</div>
+        <p class="muted text-small">Công cụ lưu một bản sao của dữ liệu hiện tại trước khi ghi đè.</p></div>`))}
+      ${panel("Tệp dữ liệu trên máy", section(`<code class="path">${esc(config.data_file)}</code>`))}
+    </div></div>`;
+}
+
+async function loadBackup() {
+  if (backupLoading) return;
+  backupLoading = true;
+  try {
+    backupSettings = await api("backup");
+  } catch (error) {
+    toast(error.message, true);
+  } finally {
+    backupLoading = false;
+    if (location.hash === "#/backup") render();
+  }
+}
+
+function render() {
+  if (!state) return;
+  const [area = "", id, tab] = location.hash.slice(1).split("/").slice(1);
+  const row = byId.get(id);
+  const active = area || "home";
+  for (const link of document.querySelectorAll("[data-nav]")) {
+    if (link.dataset.nav === active) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  }
+  $("#crumb").textContent = Object.hasOwn(titles, active) ? titles[active] : "CTO Workspace";
+  $("#today").textContent = dateLabel(state.today);
+  $("#today").dateTime = state.today;
+  const detailMissing = () => empty("Không tìm thấy bản ghi", "Bản ghi có thể đã được xóa mềm.");
+  const pages = {
+    home: dashboard,
+    projects: () => id ? (row?.kind === "project" && !row.deleted ? detailProject(row, tab) : detailMissing()) : projectsPage(),
+    people: () => id ? (row?.kind === "person" && !row.deleted ? detailPerson(row) : detailMissing()) : peoplePage(),
+    history: historyPage,
+    reports: reportsPage,
+    backup: backupPage,
+  };
+  content.innerHTML = Object.hasOwn(pages, active) ? pages[active]() : detailMissing();
+}
+
+function toast(message, failure = false) {
+  const alert = $("#toast");
+  alert.textContent = message;
+  alert.classList.toggle("error", failure);
+  alert.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { alert.hidden = true; }, failure ? 8500 : 5200);
+}
+
+function input(label, key, value = "", attributes = {}, help = "") {
+  const props = Object.entries(attributes).map(([name, item]) => item === true ? ` ${name}` :
+    item === false ? "" : ` ${name}="${esc(item)}"`).join("");
+  return `<label class="control">${label}<input name="${key}" value="${esc(value)}"${props}>
+    ${help ? `<span class="help">${esc(help)}</span>` : ""}</label>`;
+}
+
+function textarea(label, key, value, maxlength, required = false) {
+  return `<label class="control wide">${label}<textarea name="${key}" maxlength="${maxlength}"${required ? " required" : ""}>${esc(value)}</textarea></label>`;
+}
+
+function select(label, key, data, value, placeholder, required = false) {
+  return `<label class="control">${label}<select name="${key}" aria-label="${esc(label)}"${required ? " required" : ""}>
+    ${options(data, value, placeholder)}</select></label>`;
+}
+
+function openDialog(title, fields, action, saveLabel = "Lưu") {
+  $("#dialog-title").textContent = title;
+  $("#dialog-fields").innerHTML = fields;
+  $("#dialog-error").hidden = true;
+  $("#dialog-submit").textContent = saveLabel;
+  dialogAction = action;
+  dialog.showModal();
+}
+
+function formValue(data, key) {
+  return data.get(key)?.toString().trim() || "";
+}
+
+function recordForm(args) {
+  const row = byId.get(args.id);
+  const kind = row?.kind || args.kind;
+  const d = row?.data || {};
+  const project = d.project_id || args.project;
+  const person = d.person_id || args.person;
+  const requiredProject = () => select("Dự án", "project_id", projectOptions(), project, "Chọn dự án", true);
+  const requiredPerson = () => select("Nhân sự", "person_id", personOptions(), person, "Chọn nhân sự", true);
+  const nameInput = (title) => input(title, "name", d.name, { required: true, maxlength: 180 });
+  const note = textarea("Ghi chú", "note", d.note, 10000);
+  const fields = {
+    project: () => nameInput("Tên dự án") + select("Trạng thái", "status", states, d.status || "planned") +
+      select("Dự án cha", "parent_id", projectOptions((item) => !row || !lineage(item.id).some((item) => item.id === row.id)),
+        row ? d.parent_id : args.project, "Dự án cấp cao nhất") +
+      textarea("Mục đích", "purpose", d.purpose, 4000, true) + note,
+    person: () => nameInput("Họ và tên") + input("Email", "email", d.email, { type: "email", maxlength: 254 }) + note,
+    goal: () => requiredProject() + select("Loại mục tiêu", "type", goalTypes, d.type || "delivery") +
+      nameInput("Tên mục tiêu") + input("Tiến độ (%)", "progress", d.progress ?? 0, { type: "number", min: 0, max: 100, required: true }) +
+      input("Hạn hoàn thành", "due", d.due, { type: "date" }) + note,
+    risk: () => requiredProject() + nameInput("Tên rủi ro") +
+      input("Khả năng xảy ra (1–5)", "likelihood", d.likelihood ?? 3, { type: "number", min: 1, max: 5, required: true }) +
+      input("Mức ảnh hưởng (1–5)", "impact", d.impact ?? 3, { type: "number", min: 1, max: 5, required: true }) +
+      select("Trạng thái", "status", riskStates, d.status || "open") +
+      select("Người phụ trách", "owner_id", personOptions(), d.owner_id, "Chưa phân công") +
+      textarea("Phương án xử lý", "mitigation", d.mitigation, 10000) + note,
+    assignment: () => requiredProject() + requiredPerson() + select("Vai trò", "role", roles, d.role || "backend") +
+      input("Ngày bắt đầu", "start", d.start || state.today, { type: "date", required: true }) +
+      input("Ngày kết thúc", "end", d.end, { type: "date" }, "Phân công kết thúc ngay khi sang ngày này.") + note,
+    review: () => {
+      const type = d.type || args.type || "project";
+      return requiredProject() + `<input type="hidden" name="type" value="${type}">` +
+        (type === "person" ? requiredPerson() : "") +
+        input("Ngày đánh giá", "date", d.date || state.today, { type: "date", required: true }) +
+        input("Điểm (1–5)", "score", d.score ?? 3, { type: "number", min: 1, max: 5, required: true },
+          "1 · Cần cải thiện nhiều. 5 · Hoàn thành xuất sắc.") + textarea("Nhận xét", "note", d.note, 10000, true);
+    },
+    milestone: () => requiredProject() + nameInput("Tên cột mốc") +
+      input("Ngày cột mốc", "date", d.date || state.today, { type: "date", required: true }) + note,
+  };
+  if (!Object.hasOwn(fields, kind)) return;
+  const needsProject = !row && !["project", "person"].includes(kind) && !grouped.project.length;
+  const needsPerson = !row && (kind === "assignment" || kind === "review" && args.type === "person") && !grouped.person.length;
+  if (needsProject || needsPerson) {
+    toast(needsProject ? "Hãy tạo dự án trước khi thêm bản ghi." : "Hãy thêm nhân sự vào danh bạ trước.", true);
+    return;
+  }
+  const revision = state.revision;
+  openDialog(`${row ? "Sửa" : "Thêm"} ${labels[kind].toLocaleLowerCase("vi")}`,
+    `<div class="form-grid">${fields[kind]()}</div>`, async (form) => {
+      const data = Object.fromEntries([...form.keys()].map((key) => [key, formValue(form, key)]));
+      for (const key of ["progress", "likelihood", "impact", "score"]) {
+        if (key in data) data[key] = Number(data[key]);
+      }
+      for (const key of ["parent_id", "person_id", "owner_id", "due", "end"]) {
+        if (key in data && !data[key]) data[key] = null;
+      }
+      if (kind === "review" && data.type === "project") data.person_id = null;
+      const result = await api("save", { revision, kind, id: row?.id, data });
+      return { message: result.event ? "Đã lưu thay đổi." : "Nội dung đã được lưu.", refresh: true,
+        go: !row && kind === "project" ? `#/projects/${result.record.id}` : undefined };
+    });
+}
+
+function confirmRecord(id, action) {
+  const row = byId.get(id);
+  if (!row) return;
+  const revision = state.revision;
+  const descriptions = { close: "Dự án vẫn có trong bộ lọc Đã đóng. Các dự án con giữ trạng thái riêng.",
+    reopen: "Dự án sẽ chuyển sang Đang thực hiện.", delete: "Có thể khôi phục bản ghi trong Lịch sử." };
+  openDialog(`${actionNames[action]} ${labels[row.kind].toLocaleLowerCase("vi")}`,
+    `<p><strong>${esc(recordName(row))}</strong></p><p class="muted">${descriptions[action]}</p>`, async () => {
+      const result = await api("action", { id, action, revision });
+      return { message: result.event ? "Đã lưu thay đổi." : "Trạng thái đã được lưu.", refresh: true,
+        go: row.kind === "person" && action === "delete" ? "#/people" : undefined };
+    });
+}
+
+function transferForm(id) {
+  const a = byId.get(id)?.data;
+  if (!a) return;
+  const destinations = projectOptions((row) => row.id !== a.project_id && row.data.status !== "closed");
+  if (!Object.keys(destinations).length) {
+    toast("Hãy tạo hoặc mở một dự án đích để điều chuyển.", true);
+    return;
+  }
+  const revision = state.revision;
+  openDialog("Điều chuyển nhân sự",
+    `<div class="form-stack"><p class="info-box">${esc(name(a.person_id))} · đang phân công tại ${esc(name(a.project_id))}</p>
+      <div class="form-grid">${select("Hình thức", "mode", { temporary: "Tạm thời", permanent: "Lâu dài" }, "temporary")}
+      ${select("Dự án đích", "project_id", destinations, "", "Chọn dự án đích", true)}
+      ${select("Vai trò tại dự án đích", "role", roles, a.role)}
+      ${input("Ngày chuyển", "start", a.start > state.today ? a.start : state.today, { type: "date", min: a.start, required: true })}
+      <div id="return-date">${input("Ngày quay lại", "end", "", { type: "date", required: true },
+        "Từ ngày này, phân công tại dự án gốc tiếp tục.")}</div>
+      ${textarea("Lý do / ghi chú", "note", "", 10000)}</div></div>`, async (form) => {
+      const mode = formValue(form, "mode");
+      await api("transfer", { revision, id, mode, project_id: formValue(form, "project_id"),
+        role: formValue(form, "role"), start: formValue(form, "start"), note: formValue(form, "note"),
+        end: mode === "temporary" ? formValue(form, "end") : null });
+      return { message: "Đã lưu điều chuyển nhân sự.", refresh: true };
+    });
+}
+
+function confirmUndo(id) {
+  const revision = state.revision;
+  openDialog("Hoàn tác thay đổi", '<p>Công cụ sẽ khôi phục dữ liệu trước mốc đã chọn và ghi thêm một sự kiện vào lịch sử.</p>', async () => {
+    await api("undo", { revision, id });
+    return { message: "Đã khôi phục dữ liệu.", refresh: true };
+  });
+}
+
+function importDialog() {
+  const revision = state.revision;
+  openDialog("Nhập và ghi đè dữ liệu",
+    `<div class="form-stack"><p class="info-box">Toàn bộ dự án, nhân sự và lịch sử sẽ được thay thế bằng nội dung tệp. Công cụ lưu bản sao trước khi ghi đè.</p>
+    <label class="control">Chọn bản sao JSON<input type="file" name="snapshot" required accept="application/json,.json"></label>
+    <label class="check"><input type="checkbox" required>Tôi xác nhận ghi đè toàn bộ dữ liệu</label></div>`, async (form) => {
+      const snapshot = await readJSON(form.get("snapshot"));
+      const result = await api("import", { snapshot, revision });
+      return { message: `Đã nhập dữ liệu. Bản sao trước khi nhập nằm tại ${result.preserved}`, refresh: true };
+    }, "Lưu và ghi đè");
+}
+
+async function readJSON(file) {
+  if (file.size >= 127 * 1024 * 1024) throw new Error("Tệp quá lớn để nhập.");
+  try {
+    return JSON.parse(await file.text());
+  } catch {
+    throw new Error("Tệp đã chọn không chứa JSON hợp lệ.");
+  }
+}
+
+function showError(element, error) {
+  element.textContent = error.message;
+  element.hidden = false;
+}
+
+async function download(path, payload, fallback) {
+  const response = await api(path, payload, true);
+  const url = URL.createObjectURL(await response.blob());
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = /filename="([^"]+)"/.exec(response.headers.get("Content-Disposition"))?.[1] || fallback;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+const commands = {
+  cancel: () => dialog.close(),
+  edit: recordForm,
+  "record-action": ({ id, action }) => confirmRecord(id, action),
+  undo: ({ id }) => confirmUndo(id),
+  transfer: ({ id }) => transferForm(id),
+  "reload-backup": loadBackup,
+  "run-backup": async () => {
+    try {
+      const result = await api("backup/run", {});
+      toast(`Đã sao lưu tại ${result.location}`);
+    } finally {
+      await loadBackup();
+    }
+  },
+  "connect-drive": async () => {
+    const result = await api("drive/start", {});
+    location.assign(result.url);
+  },
+  "disconnect-drive": () => {
+    const revision = backupSettings.revision;
+    openDialog("Gỡ cấu hình Google Drive", "<p>Thông tin kết nối Drive sẽ được gỡ khỏi máy này. Các tệp đã sao lưu vẫn nằm trong My Drive.</p>", async () => {
+      backupSettings = await api("drive/disconnect", { revision });
+      return { message: "Đã gỡ cấu hình Google Drive." };
+    });
+  },
+  "export-data": () => download("export", undefined, "cto-workspace.json"),
+  "import-data": importDialog,
+};
+
+document.addEventListener("click", async (event) => {
+  const target = event.target.closest("button[data-command]");
+  if (!target || !Object.hasOwn(commands, target.dataset.command)) return;
+  target.disabled = true;
+  try {
+    await commands[target.dataset.command](target.dataset);
+  } catch (error) {
+    toast(error.message, true);
+  } finally {
+    target.disabled = false;
+  }
+});
+
+dialog.addEventListener("cancel", (event) => {
+  if ($("#dialog-submit").disabled) event.preventDefault();
+});
+
+dialogForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const submit = $("#dialog-submit");
+  const form = new FormData(dialogForm);
+  const controls = [...dialogForm.elements];
+  controls.forEach((field) => { field.disabled = true; });
+  $("#dialog-error").hidden = true;
+  try {
+    const result = await dialogAction(form);
+    dialog.close();
+    if (result.refresh) await refresh();
+    if (result.go && location.hash !== result.go) location.hash = result.go;
+    else render();
+    toast(result.message);
+  } catch (error) {
+    if (dialog.open) showError($("#dialog-error"), error);
+    else toast(error.message, true);
+  } finally {
+    controls.forEach((field) => { field.disabled = false; });
+    submit.disabled = false;
+  }
+});
+
+content.addEventListener("input", (event) => {
+  if (event.target.id !== "project-query") return;
+  projectFilter.query = event.target.value;
+  $("#project-tree").innerHTML = filteredTree();
+});
+
+document.addEventListener("change", (event) => {
+  const field = event.target;
+  if (field.id === "project-status") {
+    projectFilter.status = field.value;
+    $("#project-tree").innerHTML = filteredTree();
+  }
+  if (field.id === "history-project" || field.id === "history-action") {
+    historyFilter[field.id === "history-project" ? "project" : "action"] = field.value;
+    $("#history-items").innerHTML = filteredHistory();
+  }
+  if (field.form?.id === "dialog-form" && field.name === "mode") {
+    const show = field.value === "temporary";
+    $("#return-date").hidden = !show;
+    $("input[name=end]", dialogForm).required = show;
+  }
+  if (field.form?.id === "report-form" && field.name === "scope") {
+    $("#report-projects").hidden = field.value !== "projects";
+    $("#report-person").hidden = field.value !== "people";
+  }
+  if (field.form?.id === "backup-form" && field.name === "destination") {
+    $("#backup-folder").hidden = field.value !== "folder";
+    $("#backup-drive").hidden = field.value !== "drive";
+  }
+});
+
+content.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.target;
+  const data = new FormData(form);
+  const submit = event.submitter;
+  if (submit) submit.disabled = true;
+  const errorBox = $(form.id === "report-form" ? "#report-error" : "#backup-error", form);
+  errorBox.hidden = true;
+  try {
+    if (form.id === "report-form") {
+      const scope = formValue(data, "scope");
+      await download("report", { scope, projects: scope === "projects" ? data.getAll("projects") : [],
+        children: data.has("children"), person: scope === "people" ? formValue(data, "person") || null : null }, "cto-bao-cao.xlsx");
+      toast("Đã tạo báo cáo Excel.");
+    } else {
+      const destination = formValue(data, "destination");
+      const file = data.get("client");
+      const client = destination === "drive" && file?.size ? await readJSON(file) : null;
+      backupSettings = await api("backup", { enabled: data.has("enabled"), destination,
+        folder: formValue(data, "folder"), client, revision: backupSettings.revision });
+      render();
+      toast("Đã lưu cài đặt.");
+    }
+  } catch (error) {
+    showError(errorBox, error);
+  } finally {
+    if (submit) submit.disabled = false;
+  }
+});
+
+function route() {
+  render();
+  if (location.hash === "#/backup") loadBackup();
+}
+window.addEventListener("hashchange", () => {
+  if (location.hash === "#content") return;
+  route();
+  window.scrollTo(0, 0);
+  content.focus({ preventScroll: true });
+});
+
+(async () => {
+  try {
+    await refresh();
+    route();
+    const oauth = new URLSearchParams(location.search).get("drive");
+    if (oauth) {
+      history.replaceState(null, "", "#/backup");
+      toast(oauth === "connected" ? "Đã kết nối Google Drive." : "Chưa kết nối được Google Drive. Xem cài đặt để thử lại.", oauth !== "connected");
+    }
+  } catch (error) {
+    content.innerHTML = `<p class="error-box">${esc(error.message || "Không đọc được dữ liệu.")}</p>`;
+  }
+})();

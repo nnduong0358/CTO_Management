@@ -1,0 +1,151 @@
+import copy
+import io
+import tempfile
+import unittest
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+from unittest.mock import patch
+from zipfile import ZipFile
+
+from cto import domain as d
+from cto.backups import Backups
+from cto.reports import report
+from cto.store import Store
+
+
+class WorkspaceTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name)
+        self.store = Store(self.path / "workspace.sqlite3")
+
+    @property
+    def revision(self):
+        return self.store.view()["revision"]
+
+    def save(self, kind, identifier=None, **data):
+        return self.store.save({"revision": self.revision, "id": identifier, "kind": kind, "data": data})
+
+    def project(self, name, parent=None):
+        return self.save("project", name=name, parent_id=parent, purpose="Cải thiện chất lượng",
+                         note="", status="active")["record"]
+
+    def transfer_setup(self, end=None):
+        source, target = self.project("Gốc"), self.project("Đích")
+        person = self.save("person", name="Minh", email="", note="")["record"]
+        assigned = self.save("assignment", project_id=source["id"], person_id=person["id"], role="backend",
+                             start="2026-01-01", end=end, note="Duy trì")["record"]
+        return source, target, person, assigned
+
+    def test_deep_tree_cycle_and_close_independent(self):
+        root = self.project("Gốc")
+        parent = root
+        for index in range(12):
+            parent = self.project(f"Cấp {index}", parent["id"])
+        before = self.revision
+        with self.assertRaisesRegex(d.DomainError, "vòng lặp"):
+            self.save("project", root["id"], **{**root["data"], "parent_id": parent["id"]})
+        self.assertEqual(self.revision, before)
+        closed = self.store.record_action(root["id"], "close", self.revision)["event"]
+        self.assertEqual(len(closed["changes"]), 1)
+        self.store.undo(closed["id"], self.revision)
+        rows = self.store.view()["records"]
+        self.assertEqual(len(d.descendants([root["id"]], rows)), 13)
+        self.assertTrue(all(row["data"]["status"] == "active" for row in rows))
+
+    def test_temporary_transfer_and_restore_as_group(self):
+        source, target, person, assigned = self.transfer_setup("2026-05-01")
+        event = self.store.transfer({"revision": self.revision, "id": assigned["id"], "mode": "temporary",
+                                     "project_id": target["id"], "role": "si", "start": "2026-03-01",
+                                     "end": "2026-04-01", "note": "Hỗ trợ"})["event"]
+        periods = [change["after"]["data"] for change in event["changes"]]
+        self.assertEqual([a["project_id"] for a in periods], [source["id"], target["id"], source["id"]])
+        self.assertEqual([a["end"] for a in periods], ["2026-03-01", "2026-04-01", "2026-05-01"])
+        self.assertEqual(sum(d.active_on(a, "2026-04-01") for a in periods), 1)
+        self.assertTrue(all(a["person_id"] == person["id"] for a in periods))
+        undo = self.store.undo(event["id"], self.revision)["event"]
+        self.assertEqual(sum(not r["deleted"] for r in self.store.view()["records"] if r["kind"] == "assignment"), 1)
+        self.store.undo(undo["id"], self.revision)
+        self.assertEqual(sum(not r["deleted"] for r in self.store.view()["records"] if r["kind"] == "assignment"), 3)
+
+    def test_transfer_conflict_does_not_split_source(self):
+        _, target, person, assigned = self.transfer_setup()
+        self.save("assignment", project_id=target["id"], person_id=person["id"], role="si",
+                  start="2026-03-15", end=None, note="")
+        before = self.store.view()
+        with self.assertRaisesRegex(d.DomainError, "trùng thời gian"):
+            self.store.transfer({"revision": self.revision, "id": assigned["id"], "mode": "permanent",
+                                 "project_id": target["id"], "role": "si", "start": "2026-03-01", "end": None, "note": ""})
+        self.assertEqual(before, self.store.view())
+        self.store.transfer({"revision": self.revision, "id": assigned["id"], "mode": "permanent",
+                             "project_id": target["id"], "role": "tester", "start": "2026-01-01", "end": None, "note": ""})
+        self.assertTrue(next(row for row in self.store.view()["records"] if row["id"] == assigned["id"])["deleted"])
+
+    def test_history_rejects_stale_and_restores_soft_deleted_item(self):
+        project = self.project("Một")
+        goal = self.save("goal", project_id=project["id"], name="A", type="technical",
+                         progress=0, due=None, note="")
+        changed = self.save("goal", goal["record"]["id"], **{**goal["record"]["data"], "progress": 100})
+        with self.assertRaises(d.DomainError) as stale:
+            self.store.undo(changed["event"]["id"], goal["revision"])
+        self.assertEqual(stale.exception.status, 409)
+        removed = self.store.record_action(goal["record"]["id"], "delete", self.revision)["event"]
+        with self.assertRaises(d.DomainError):
+            self.store.undo(changed["event"]["id"], self.revision)
+        self.store.undo(removed["id"], self.revision)
+        self.store.undo(changed["event"]["id"], self.revision)
+        self.assertEqual(self.store.view()["records"][-1]["data"]["progress"], 0)
+
+    def test_import_validates_replay_and_preserves_before_overwrite(self):
+        self.project("Bản đầu")
+        snapshot = self.store.export()
+        self.project("Bản thêm sau")
+        backups = Backups(self.store, self.path / "settings.json", self.path / "backups")
+        invalid = copy.deepcopy(snapshot)
+        invalid["records"][0]["data"]["name"] = "Dữ liệu đã sửa ngoài quy trình"
+        with self.assertRaisesRegex(d.DomainError, "không khớp"):
+            self.store.replace(invalid, self.revision, backups.preserve)
+        self.assertFalse((self.path / "backups").exists())
+        old = self.revision
+        replaced = self.store.replace(snapshot, old, backups.preserve)
+        self.assertNotEqual(old, replaced["revision"])
+        self.assertIn("Bản thêm sau", Path(replaced["preserved"]).read_text())
+        self.assertEqual(self.store.view()["events"], snapshot["events"])
+
+    def test_daily_backup_destination_and_oauth_without_real_account(self):
+        self.project("Bản sao")
+        target = self.path / "other"
+        backups = Backups(self.store, self.path / "settings.json", self.path / "backups")
+        self.assertTrue(Path(backups.run(automatic=True)["location"]).is_file())
+        self.assertIsNone(backups.run(automatic=True))
+        backups.configure({"revision": backups.view()["revision"], "enabled": True, "destination": "folder", "folder": str(target)})
+        self.assertTrue(Path(backups.run(automatic=True)["location"]).is_relative_to(target))
+        backups.configure({"revision": backups.view()["revision"], "enabled": True, "destination": "drive",
+                           "client": {"installed": {"client_id": "test.apps.googleusercontent.com", "client_secret": "mock"}}})
+        url = backups.start_oauth("http://127.0.0.1:8765")
+        query = parse_qs(urlsplit(url).query)
+        self.assertEqual(query["code_challenge_method"], ["S256"])
+        with patch("cto.backups.request_json", side_effect=[
+            {"refresh_token": "test-refresh"}, {"access_token": "test-access"}, {"files": []}, {"id": "file"},
+        ]) as remote:
+            backups.finish_oauth(query["state"][0], "test-code")
+            self.assertTrue(backups.view()["drive_connected"])
+            self.assertNotIn("test-refresh", str(backups.view()))
+            self.assertIn("Google Drive", backups.run(automatic=True)["location"])
+            self.assertIn(b"ctoWorkspaceBackup", remote.call_args.kwargs["content"])
+
+    def test_report_includes_descendants_and_keeps_user_strings_as_text(self):
+        root = self.project("=1+1")
+        self.project("Dự án con", root["id"])
+        data = report(self.store.view(), "projects", [root["id"]], include_children=True)
+        with ZipFile(io.BytesIO(data)) as book:
+            self.assertIsNone(book.testzip())
+            sheet = book.read("xl/worksheets/sheet1.xml").decode()
+            self.assertIn("=1+1 / Dự án con", sheet)
+            self.assertNotIn("<f>", sheet)
+            self.assertIn('state="frozen"', sheet)
+
+
+if __name__ == "__main__":
+    unittest.main()

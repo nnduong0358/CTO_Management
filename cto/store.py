@@ -1,0 +1,291 @@
+"""SQLite persistence, transactional changes and a replayable audit journal."""
+import json
+import sqlite3
+from contextlib import contextmanager
+from datetime import datetime
+from pathlib import Path
+
+from . import domain as d
+
+SCHEMA = """
+CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE records (
+    id TEXT PRIMARY KEY,
+    payload TEXT NOT NULL
+);
+CREATE TABLE events (
+    seq INTEGER PRIMARY KEY,
+    id TEXT NOT NULL UNIQUE,
+    payload TEXT NOT NULL
+);
+"""
+ACTIONS = {"create", "update", "delete", "close", "reopen", "transfer", "undo"}
+
+
+class Store:
+    def __init__(self, filename):
+        self.filename = Path(filename)
+        self.filename.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        with self.connection(write=True) as conn:
+            version = conn.execute("PRAGMA user_version").fetchone()[0]
+            if version == 0:
+                for statement in SCHEMA.strip().split(";"):
+                    if statement.strip():
+                        conn.execute(statement)
+                conn.execute("INSERT INTO metadata VALUES ('revision', ?)", (d.new_id(),))
+                conn.execute(f"PRAGMA user_version = {d.VERSION}")
+            elif version != d.VERSION:
+                raise RuntimeError(f"Phiên bản SQLite {version} chưa được hỗ trợ.")
+
+    @contextmanager
+    def connection(self, write=False):
+        conn = sqlite3.connect(self.filename, timeout=15, isolation_level=None)
+        try:
+            conn.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    @staticmethod
+    def _records(conn):
+        return {key: json.loads(payload) for key, payload in conn.execute("SELECT id, payload FROM records")}
+
+    @staticmethod
+    def _events(conn):
+        return [json.loads(row[0]) for row in conn.execute("SELECT payload FROM events ORDER BY seq")]
+
+    @staticmethod
+    def _revision(conn):
+        return conn.execute("SELECT value FROM metadata WHERE key='revision'").fetchone()[0]
+
+    @staticmethod
+    def _bump_revision(conn):
+        revision = d.new_id()
+        conn.execute("UPDATE metadata SET value=? WHERE key='revision'", (revision,))
+        return revision
+
+    def _guard(self, conn, revision):
+        if revision != self._revision(conn):
+            raise d.DomainError("Dữ liệu đã thay đổi ở cửa sổ khác. Hãy mở lại biểu mẫu trước khi lưu.", 409)
+
+    def view(self):
+        with self.connection() as conn:
+            return {"revision": self._revision(conn), "today": d.today(),
+                    "records": list(self._records(conn).values()), "events": self._events(conn)}
+
+    @staticmethod
+    def _write_record(conn, row):
+        conn.execute("INSERT INTO records VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload",
+                     (row["id"], json.dumps(row, ensure_ascii=False)))
+
+    @staticmethod
+    def _write_event(conn, event):
+        conn.execute("INSERT INTO events(id, payload) VALUES (?, ?)",
+                     (event["id"], json.dumps(event, ensure_ascii=False)))
+
+    @staticmethod
+    def _find(records, identifier, kind=None):
+        if not isinstance(identifier, str) or identifier not in records:
+            raise d.DomainError("Không tìm thấy bản ghi.", 404)
+        row = records[identifier]
+        if row["deleted"] or (kind and row["kind"] != kind):
+            raise d.DomainError("Bản ghi không còn khả dụng.", 404)
+        return row
+
+    @staticmethod
+    def _row(kind, data):
+        return {"id": d.new_id(), "kind": kind, "data": d.normalize(kind, data), "deleted": False}
+
+    def _apply(self, conn, records, after, action, undo_of=None):
+        changes = []
+        for row in after:
+            before = records.get(row["id"])
+            if before != row:
+                changes.append({"before": before, "after": row})
+                records[row["id"]] = row
+        if not changes:
+            return {"revision": self._revision(conn), "event": None}
+        d.check_records(records)
+        event = {"id": d.new_id(), "at": d.now(), "action": action, "undo_of": undo_of, "changes": changes}
+        for change in changes:
+            self._write_record(conn, change["after"])
+        self._write_event(conn, event)
+        return {"revision": self._bump_revision(conn), "event": event}
+
+    def save(self, payload):
+        with self.connection(write=True) as conn:
+            self._guard(conn, payload.get("revision"))
+            records = self._records(conn)
+            kind, data = payload.get("kind"), payload.get("data")
+            identifier = payload.get("id")
+            if identifier is None:
+                row = self._row(kind, data)
+                action = "create"
+            else:
+                current = self._find(records, identifier)
+                if current["kind"] != kind:
+                    raise d.DomainError("Loại bản ghi không hợp lệ.")
+                row = {**current, "data": d.normalize(kind, data)}
+                action = "update"
+                if kind == "project" and current["data"]["status"] != row["data"]["status"]:
+                    if row["data"]["status"] == "closed":
+                        action = "close"
+                    elif current["data"]["status"] == "closed":
+                        action = "reopen"
+            result = self._apply(conn, records, [row], action)
+            return {**result, "record": row}
+
+    def record_action(self, identifier, action, revision):
+        with self.connection(write=True) as conn:
+            self._guard(conn, revision)
+            records = self._records(conn)
+            row = self._find(records, identifier)
+            if action == "delete":
+                if row["kind"] == "project":
+                    raise d.DomainError("Hãy đóng dự án để lưu lại dữ liệu dự án.")
+                changed = {**row, "deleted": True}
+            elif row["kind"] == "project" and action in {"close", "reopen"}:
+                status = row["data"]["status"]
+                next_status = "closed" if action == "close" else "active"
+                if action == "reopen" and status != "closed":
+                    return {"revision": self._revision(conn), "event": None}
+                changed = {**row, "data": {**row["data"], "status": next_status}}
+            else:
+                raise d.DomainError("Thao tác không hợp lệ.")
+            return self._apply(conn, records, [changed], action)
+
+    def transfer(self, payload):
+        start = d.day("Ngày chuyển", True)(payload.get("start"))
+        end = d.day("Ngày quay lại")(payload.get("end"))
+        mode = d.choice("Hình thức điều chuyển", {"temporary", "permanent"})(payload.get("mode"))
+        target = d.reference("Dự án đích", True)(payload.get("project_id"))
+        role = d.choice("Vai trò", d.ROLES)(payload.get("role"))
+        note = d.NOTE(payload.get("note", ""))
+        if mode == "temporary" and (end is None or end <= start):
+            raise d.DomainError("Ngày quay lại phải sau ngày chuyển.")
+        if mode == "permanent" and end is not None:
+            raise d.DomainError("Điều chuyển lâu dài không có ngày quay lại.")
+        with self.connection(write=True) as conn:
+            self._guard(conn, payload.get("revision"))
+            records = self._records(conn)
+            source = self._find(records, payload.get("id"), "assignment")
+            destination = self._find(records, target, "project")
+            source_data = source["data"]
+            if target == source_data["project_id"] or destination["data"]["status"] == "closed":
+                raise d.DomainError("Hãy chọn một dự án khác đang mở.")
+            if not d.active_on(source_data, start):
+                raise d.DomainError("Ngày chuyển phải nằm trong thời gian phân công hiện tại.")
+            original_end = source_data["end"]
+            if end and original_end and end >= original_end:
+                raise d.DomainError("Ngày quay lại phải trước ngày kết thúc phân công ban đầu.")
+            if source_data["start"] == start:
+                previous = {**source, "deleted": True}
+            else:
+                previous = {**source, "data": {**source_data, "end": start}}
+            moved = self._row("assignment", {**source_data, "project_id": target, "role": role,
+                                             "start": start, "end": end, "note": note})
+            changed = [previous, moved]
+            if end:
+                changed.append(self._row("assignment", {**source_data, "start": end}))
+            return self._apply(conn, records, changed, "transfer")
+
+    def undo(self, identifier, revision):
+        with self.connection(write=True) as conn:
+            self._guard(conn, revision)
+            found = conn.execute("SELECT payload FROM events WHERE id=?", (identifier,)).fetchone()
+            if found is None:
+                raise d.DomainError("Không tìm thấy thay đổi.", 404)
+            event = json.loads(found[0])
+            records = self._records(conn)
+            after = []
+            for change in event["changes"]:
+                current = change["after"]
+                if records.get(current["id"]) != current:
+                    raise d.DomainError("Bản ghi đã được chỉnh sửa sau mốc này. Hãy hoàn tác các thay đổi mới hơn trước.", 409)
+                after.append(change["before"] or {**current, "deleted": True})
+            return self._apply(conn, records, after, "undo", identifier)
+
+    def _export(self, conn):
+        return {"format": d.FORMAT, "schema_version": d.VERSION, "exported_at": d.now(),
+                "records": list(self._records(conn).values()), "events": self._events(conn)}
+
+    def export(self):
+        with self.connection() as conn:
+            return self._export(conn)
+
+    def replace(self, snapshot, revision, preserve):
+        records, events = validate_snapshot(snapshot)
+        with self.connection(write=True) as conn:
+            self._guard(conn, revision)
+            preserved = preserve(self._export(conn))
+            conn.execute("DELETE FROM records")
+            conn.execute("DELETE FROM events")
+            for row in records.values():
+                self._write_record(conn, row)
+            for event in events:
+                self._write_event(conn, event)
+            return {"revision": self._bump_revision(conn), "preserved": str(preserved)}
+
+
+def _timestamp(value):
+    try:
+        return datetime.fromisoformat(value).tzinfo is not None
+    except (ValueError, TypeError):
+        return False
+
+
+def _row_shape(row):
+    if (not isinstance(row, dict) or row.keys() != {"id", "kind", "data", "deleted"}
+            or not d.is_id(row["id"]) or type(row["deleted"]) is not bool
+            or d.normalize(row["kind"], row["data"]) != row["data"]):
+        raise d.DomainError("Bản ghi trong bản sao lưu không hợp lệ.")
+    return row
+
+
+def validate_snapshot(snapshot):
+    if (not isinstance(snapshot, dict) or snapshot.get("format") != d.FORMAT
+            or type(snapshot.get("schema_version")) is not int or snapshot["schema_version"] != d.VERSION):
+        raise d.DomainError("Tệp không đúng định dạng CTO Workspace hoặc phiên bản chưa được hỗ trợ.")
+    if (not _timestamp(snapshot.get("exported_at"))
+            or not isinstance(snapshot.get("records"), list) or not isinstance(snapshot.get("events"), list)):
+        raise d.DomainError("Bản sao lưu thiếu dữ liệu hoặc lịch sử.")
+    records = {}
+    for raw in snapshot["records"]:
+        row = _row_shape(raw)
+        if row["id"] in records:
+            raise d.DomainError("Bản sao lưu chứa mã bản ghi trùng lặp.")
+        records[row["id"]] = row
+    replay = {}
+    event_ids = set()
+    for event in snapshot["events"]:
+        if (not isinstance(event, dict) or event.keys() != {"id", "at", "action", "undo_of", "changes"}
+                or not d.is_id(event["id"]) or event["id"] in event_ids
+                or not isinstance(event["action"], str) or event["action"] not in ACTIONS
+                or not _timestamp(event["at"]) or not isinstance(event["changes"], list) or not event["changes"]):
+            raise d.DomainError("Bản sao lưu chứa sự kiện không hợp lệ.")
+        if event["action"] == "undo":
+            if not d.is_id(event["undo_of"]) or event["undo_of"] not in event_ids:
+                raise d.DomainError("Bản sao lưu chứa liên kết hoàn tác không hợp lệ.")
+        elif event["undo_of"] is not None:
+            raise d.DomainError("Bản sao lưu chứa liên kết lịch sử không hợp lệ.")
+        event_ids.add(event["id"])
+        changed_ids = set()
+        for change in event["changes"]:
+            if not isinstance(change, dict) or change.keys() != {"before", "after"}:
+                raise d.DomainError("Bản sao lưu chứa thay đổi không hợp lệ.")
+            before = _row_shape(change["before"]) if change["before"] is not None else None
+            after = _row_shape(change["after"])
+            identifier = after["id"]
+            if (identifier in changed_ids or replay.get(identifier) != before or before == after
+                    or (before and before["kind"] != after["kind"]) or (before is None and after["deleted"])):
+                raise d.DomainError("Chuỗi thay đổi trong bản sao lưu không nhất quán.")
+            changed_ids.add(identifier)
+            replay[identifier] = after
+    if replay != records:
+        raise d.DomainError("Dữ liệu hiện tại không khớp với lịch sử trong bản sao lưu.")
+    d.check_records(records)
+    return records, snapshot["events"]

@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="description" content="Quản lý dự án, nhân sự và rủi ro kỹ thuật trên máy cá nhân.">
+  <title>CTO Workspace</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#content">Đến nội dung</a>
+  <div class="shell">
+    <aside class="sidebar">
+      <a class="brand" href="#/" aria-label="CTO Workspace, trang tổng quan">
+        <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+        <span>CTO<span class="brand-secondary"> Workspace</span></span>
+      </a>
+      <nav id="navigation" class="navigation" aria-label="Điều hướng chính">
+        <a href="#/" data-nav="home"><span class="nav-symbol tiles" aria-hidden="true"></span>Tổng quan</a>
+        <a href="#/projects" data-nav="projects"><span class="nav-symbol folder" aria-hidden="true"></span>Dự án</a>
+        <a href="#/people" data-nav="people"><span class="nav-symbol person" aria-hidden="true"></span>Nhân sự</a>
+        <a href="#/history" data-nav="history"><span class="nav-symbol clock" aria-hidden="true"></span>Lịch sử</a>
+        <a href="#/reports" data-nav="reports"><span class="nav-symbol report" aria-hidden="true"></span>Báo cáo Excel</a>
+        <a href="#/backup" data-nav="backup"><span class="nav-symbol disk" aria-hidden="true"></span>Sao lưu &amp; dữ liệu</a>
+      </nav>
+      <div class="sidebar-bottom"><span class="local-dot" aria-hidden="true"></span>Không gian làm việc cục bộ</div>
+    </aside>
+    <div class="workspace">
+      <header class="topbar">
+        <span id="crumb" class="crumb">Tổng quan</span>
+        <time id="today" class="today"></time>
+      </header>
+      <main id="content" tabindex="-1"><p class="loading">Đang tải dữ liệu…</p></main>
+    </div>
+  </div>
+  <dialog id="dialog" aria-labelledby="dialog-title">
+    <form id="dialog-form">
+      <div class="dialog-head">
+        <h2 id="dialog-title"></h2>
+        <button type="button" class="icon-button" data-command="cancel" aria-label="Hủy">×</button>
+      </div>
+      <div id="dialog-fields" class="dialog-fields"></div>
+      <p id="dialog-error" class="form-error" role="alert" hidden></p>
+      <div class="dialog-actions">
+        <button type="button" class="button secondary" data-command="cancel">Hủy</button>
+        <button type="submit" class="button primary" id="dialog-submit">Lưu</button>
+      </div>
+    </form>
+  </dialog>
+  <div id="toast" class="toast" role="status" hidden></div>
+</body>
+</html>

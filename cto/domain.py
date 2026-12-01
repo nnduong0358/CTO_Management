@@ -1,0 +1,203 @@
+"""Version 1 of the portable CTO data model."""
+from datetime import date, datetime, timezone
+from uuid import UUID, uuid4
+
+FORMAT = "cto-workspace"
+VERSION = 1
+
+ROLES = {
+    "backend": "Dev Backend", "frontend": "Dev Frontend", "tester": "Tester",
+    "si": "SI", "manager": "Manager", "other": "Khác",
+}
+PROJECT_STATES = {"planned": "Lên kế hoạch", "active": "Đang thực hiện",
+                  "hold": "Tạm dừng", "closed": "Đã đóng"}
+GOAL_TYPES = {"delivery": "Mục tiêu dự án", "technical": "Mục tiêu kỹ thuật"}
+RISK_STATES = {"open": "Đang theo dõi", "mitigating": "Đang xử lý", "resolved": "Đã xử lý"}
+REVIEW_TYPES = {"project": "Dự án", "person": "Nhân sự"}
+KINDS = {
+    "project": "Dự án", "person": "Nhân sự", "assignment": "Phân công",
+    "goal": "Mục tiêu", "risk": "Rủi ro", "review": "Đánh giá", "milestone": "Cột mốc",
+}
+
+
+class DomainError(ValueError):
+    def __init__(self, message, status=400):
+        super().__init__(message)
+        self.status = status
+
+
+def today():
+    return date.today().isoformat()
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+
+
+def new_id():
+    return str(uuid4())
+
+
+def is_id(value):
+    try:
+        return str(UUID(value)) == value
+    except (TypeError, ValueError, AttributeError):
+        return False
+
+
+def string(label, limit=200, required=False):
+    def check(value):
+        if not isinstance(value, str) or len(value) > limit or (required and not value.strip()):
+            raise DomainError(f"{label} cần {'có 1–' if required else 'không quá '}{limit} ký tự.")
+        if "\x00" in value or any(0xD800 <= ord(char) <= 0xDFFF for char in value):
+            raise DomainError(f"{label} chứa ký tự không hợp lệ.")
+        return value.strip()
+    return check
+
+
+def integer(label, minimum, maximum):
+    def check(value):
+        if type(value) is not int or not minimum <= value <= maximum:
+            raise DomainError(f"{label} phải là số nguyên từ {minimum} đến {maximum}.")
+        return value
+    return check
+
+
+def choice(label, values):
+    def check(value):
+        if not isinstance(value, str) or value not in values:
+            raise DomainError(f"{label} không hợp lệ.")
+        return value
+    return check
+
+
+def day(label, required=False):
+    def check(value):
+        if value is None and not required:
+            return None
+        try:
+            if date.fromisoformat(value).isoformat() == value:
+                return value
+        except (TypeError, ValueError):
+            pass
+        raise DomainError(f"{label} không hợp lệ.")
+    return check
+
+
+def reference(label, required=False):
+    def check(value):
+        if value is None and not required:
+            return None
+        if not is_id(value):
+            raise DomainError(f"{label} không hợp lệ.")
+        return value
+    return check
+
+
+TITLE = string("Tên", 180, True)
+NOTE = string("Ghi chú", 10000)
+FIELDS = {
+    "project": {"name": TITLE, "purpose": string("Mục đích", 4000, True),
+                "note": NOTE, "status": choice("Trạng thái", PROJECT_STATES),
+                "parent_id": reference("Dự án cha")},
+    "person": {"name": TITLE, "email": string("Email", 254), "note": NOTE},
+    "assignment": {"project_id": reference("Dự án", True), "person_id": reference("Nhân sự", True),
+                   "role": choice("Vai trò", ROLES), "start": day("Ngày bắt đầu", True),
+                   "end": day("Ngày kết thúc"), "note": NOTE},
+    "goal": {"project_id": reference("Dự án", True), "name": TITLE,
+             "type": choice("Loại mục tiêu", GOAL_TYPES),
+             "progress": integer("Tiến độ", 0, 100), "due": day("Hạn hoàn thành"), "note": NOTE},
+    "risk": {"project_id": reference("Dự án", True), "name": TITLE,
+             "likelihood": integer("Khả năng xảy ra", 1, 5), "impact": integer("Mức ảnh hưởng", 1, 5),
+             "status": choice("Trạng thái", RISK_STATES), "owner_id": reference("Người phụ trách"),
+             "mitigation": string("Phương án xử lý", 10000), "note": NOTE},
+    "review": {"type": choice("Đối tượng", REVIEW_TYPES), "project_id": reference("Dự án", True),
+               "person_id": reference("Nhân sự"), "date": day("Ngày đánh giá", True),
+               "score": integer("Điểm", 1, 5), "note": string("Nhận xét", 10000, True)},
+    "milestone": {"project_id": reference("Dự án", True), "name": TITLE,
+                  "date": day("Ngày cột mốc", True), "note": NOTE},
+}
+
+
+def normalize(kind, data):
+    if not isinstance(kind, str) or kind not in FIELDS:
+        raise DomainError("Loại bản ghi không hợp lệ.")
+    fields = FIELDS[kind]
+    if not isinstance(data, dict) or data.keys() != fields.keys():
+        raise DomainError(f"Thiếu hoặc thừa trường dữ liệu của {KINDS[kind].lower()}.")
+    normalized = {key: validate(data[key]) for key, validate in fields.items()}
+    if kind == "assignment" and normalized["end"] and normalized["end"] <= normalized["start"]:
+        raise DomainError("Ngày kết thúc phân công phải sau ngày bắt đầu.")
+    if kind == "review" and (normalized["type"] == "person") != bool(normalized["person_id"]):
+        raise DomainError("Đối tượng đánh giá và nhân sự được chọn chưa khớp.")
+    return normalized
+
+
+def active_on(assignment, when):
+    return assignment["start"] <= when and (assignment["end"] is None or when < assignment["end"])
+
+
+def check_records(records):
+    active = {key: row for key, row in records.items() if not row["deleted"]}
+
+    def require(identifier, kind):
+        if identifier and (identifier not in active or active[identifier]["kind"] != kind):
+            raise DomainError(f"{KINDS[kind]} liên quan không còn khả dụng. "
+                              "Hãy xử lý các bản ghi đang tham chiếu trước.")
+
+    parents = {}
+    assignments = {}
+    for key, row in active.items():
+        kind, data = row["kind"], row["data"]
+        if kind == "project":
+            require(data["parent_id"], "project")
+            parents[key] = data["parent_id"]
+        else:
+            require(data.get("project_id"), "project")
+        require(data.get("person_id"), "person")
+        require(data.get("owner_id"), "person")
+        if kind == "assignment":
+            identity = (data["person_id"], data["project_id"], data["role"])
+            assignments.setdefault(identity, []).append(data)
+
+    checked = set()
+    for key in parents:
+        lineage = set()
+        while key is not None and key not in checked:
+            if key in lineage:
+                raise DomainError("Dự án cha tạo vòng lặp trong cây dự án.")
+            lineage.add(key)
+            key = parents[key]
+        checked.update(lineage)
+
+    for periods in assignments.values():
+        periods.sort(key=lambda data: data["start"])
+        for first, second in zip(periods, periods[1:]):
+            if first["end"] is None or second["start"] < first["end"]:
+                raise DomainError("Phân công trùng thời gian cho cùng nhân sự, dự án và vai trò.")
+
+
+def label(row):
+    if row is None:
+        return ""
+    data = row["data"]
+    return data.get("name") or ROLES.get(data.get("role")) or REVIEW_TYPES.get(data.get("type")) or ""
+
+
+def descendants(project_ids, records):
+    children = {}
+    for row in records:
+        if row["kind"] == "project" and not row["deleted"]:
+            children.setdefault(row["data"]["parent_id"], []).append(row["id"])
+    found = set(project_ids)
+    stack = list(found)
+    while stack:
+        for child in children.get(stack.pop(), []):
+            if child not in found:
+                found.add(child)
+                stack.append(child)
+    return found
+
+
+def project_progress(goals):
+    return int(sum(goal["data"]["progress"] for goal in goals) / len(goals) + 0.5) if goals else None
