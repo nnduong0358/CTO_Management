@@ -22,6 +22,8 @@ Trên Windows có thể dùng `py -3 app.py`. Mở [CTO Workspace trên máy](ht
 4. **Lịch sử và khôi phục**. Bấm **Lưu** ở mỗi biểu mẫu. Mở **Dòng thời gian** của dự án để xem cột mốc và các thay đổi. Trong **Lịch sử**, mở **Chi tiết thay đổi** để so sánh trước và sau, khôi phục mục xóa mềm hoặc hoàn tác. Nếu bản ghi đã đổi, hoàn tác các mốc mới hơn trước. Khi một hồ sơ còn được tham chiếu, công cụ yêu cầu xử lý các bản ghi liên quan trước khi xóa mềm.
 5. **Báo cáo Excel**. Chọn báo cáo toàn bộ, chọn một hoặc nhiều dự án kèm tùy chọn gồm dự án con, hoặc chọn báo cáo nhân sự. Tệp có các trang tính tương ứng cho dự án, mục tiêu, rủi ro, cột mốc, nhân sự, phân công và đánh giá.
 
+Khi thêm nhân sự, nhập họ tên để xem hồ sơ tương tự trong danh bạ. Có thể tìm bằng tên không dấu và mở hồ sơ từ gợi ý. Với hồ sơ tạo nhầm, chọn **Xóa hẳn** trong hồ sơ hoặc ở mốc xóa mềm trong **Lịch sử**, rồi xác nhận. Thao tác xóa hồ sơ và các thay đổi của hồ sơ khỏi dữ liệu đang dùng. Hồ sơ từng liên kết với phân công, đánh giá hoặc rủi ro cần được giữ để bảo toàn lịch sử. Tệp sao lưu có trước thời điểm xóa có thể còn chứa hồ sơ.
+
 ## Dữ liệu, nhập và sao lưu
 
 SQLite và cài đặt nằm ngoài thư mục mã nguồn theo mặc định:

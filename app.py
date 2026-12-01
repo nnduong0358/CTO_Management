@@ -119,6 +119,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.json(store.save(payload))
             if route.path == "/api/action":
                 return self.json(store.record_action(identifier, payload.get("action"), revision))
+            if route.path == "/api/person/purge":
+                return self.json(store.purge_person(identifier, revision, payload.get("confirmed")))
             if route.path == "/api/transfer":
                 return self.json(store.transfer(payload))
             if route.path == "/api/undo":

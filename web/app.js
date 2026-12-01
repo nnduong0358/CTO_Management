@@ -362,7 +362,7 @@ function peoplePage() {
         <div><h3>${personLink(row.id)}</h3><p class="muted text-small">${esc(row.data.email || "Chưa có email")} ·
         ${new Set(assignments.map((a) => a.data.project_id)).size} dự án hiện tại</p></div></div>`,
       `<a class="button secondary compact" href="#/people/${row.id}">Xem hồ sơ</a>`);
-    })) : empty("Danh bạ đang trống", "Thêm nhân sự để phân công theo vai trò và thời gian."));
+    })) : empty("Danh bạ đang trống", "Thêm nhân sự để phân công theo vai trò và thời gian."), "", `${rows.length} hồ sơ nhân sự`);
 }
 
 function detailPerson(row) {
@@ -373,7 +373,7 @@ function detailPerson(row) {
   const events = state.events.filter((event) => event.changes.some(({ before, after }) => [before, after]
     .some((item) => item && (item.id === id || item.data.person_id === id))));
   return '<div class="link-breadcrumbs"><a href="#/people">Nhân sự</a></div>' +
-    heading(data.name, data.email, editActions(row)) +
+    heading(data.name, data.email, editActions(row) + button("Xóa hẳn", "purge-person", { id }, "danger compact")) +
     panel("Ghi chú", section(`<p class="record-text">${text(data.note)}</p>`)) +
     panel("Phân công hiện tại và trước đây", assignmentList(assignments, false),
       button("+ Phân công", "edit", { kind: "assignment", person: id }, "primary")) +
@@ -430,7 +430,8 @@ function timeline(events, detailed = true) {
     return `<li class="timeline-item"><div class="timeline-head"><div><div class="timeline-title">${esc(title)} · ${esc(recordName(first))}</div>
       <p><time datetime="${esc(event.at)}">${esc(timeLabel(event.at))}</time>${availableProjects.length ? ` · ${availableProjects.map((id) => projectLink(id, "timeline")).join(", ")}` : ""}</p></div></div>
       ${detailed ? `<details><summary>Chi tiết thay đổi</summary>${event.changes.map(diff).join("")}
-        ${currentlyApplicable ? button(event.action === "delete" ? "Khôi phục" : "Hoàn tác mốc này", "undo", { id: event.id }, "secondary compact") :
+        ${currentlyApplicable ? `<div class="actions">${button(event.action === "delete" ? "Khôi phục" : "Hoàn tác mốc này", "undo", { id: event.id }, "secondary compact")}
+          ${first.kind === "person" && first.deleted ? button("Xóa hẳn", "purge-person", { id: first.id }, "danger compact") : ""}</div>` :
          '<p>Bản ghi có thay đổi mới hơn.</p>'}</details>` : ""}</li>`;
   }).join("")}</ol>`;
 }
@@ -592,17 +593,47 @@ function select(label, key, data, value, placeholder, required = false) {
     ${options(data, value, placeholder)}</select></label>`;
 }
 
-function openDialog(title, fields, action, saveLabel = "Lưu") {
+function openDialog(title, fields, action, saveLabel = "Lưu", destructive = false) {
   $("#dialog-title").textContent = title;
   $("#dialog-fields").innerHTML = fields;
   $("#dialog-error").hidden = true;
-  $("#dialog-submit").textContent = saveLabel;
+  const submit = $("#dialog-submit");
+  submit.textContent = saveLabel;
+  submit.classList.toggle("primary", !destructive);
+  submit.classList.toggle("danger", destructive);
   dialogAction = action;
   dialog.showModal();
 }
 
 function formValue(data, key) {
   return data.get(key)?.toString().trim() || "";
+}
+
+function searchableName(value) {
+  return value.toLocaleLowerCase("vi").normalize("NFD").replace(/\p{M}/gu, "")
+    .replace(/đ/g, "d").replace(/\s+/g, " ").trim();
+}
+
+function showPersonMatches(value) {
+  const container = $("#person-name-matches", dialogForm);
+  if (!container) return;
+  const query = searchableName(value);
+  const terms = query ? query.split(" ") : [];
+  const matches = terms.length ? sorted(grouped.person).map((row) => ({
+    row, key: searchableName(row.data.name),
+  })).filter(({ key }) => terms.every((term) => key.includes(term))) : [];
+  const rank = (key) => key === query ? 0 : key.startsWith(query) ? 1 : 2;
+  matches.sort((a, b) => rank(a.key) - rank(b.key));
+  container.hidden = !matches.length;
+  $("#person-match-status", container).textContent = matches.length ?
+    (matches[0].key === query ? "Có hồ sơ trùng tên. Kiểm tra hồ sơ trước khi lưu." :
+      "Hồ sơ có tên tương tự trong danh bạ") : "";
+  $(".person-match-list", container).innerHTML = matches.slice(0, 5).map(({ row }) =>
+    `<li><a href="#/people/${row.id}" data-person-match><strong>${esc(row.data.name)}</strong>
+      <small>${esc(row.data.email || "Chưa có email")}</small></a></li>`).join("");
+  const more = $("#person-match-more", container);
+  more.textContent = matches.length > 5 ? `Hiển thị 5 trong ${matches.length} hồ sơ. Nhập thêm tên để thu hẹp kết quả.` : "";
+  more.hidden = matches.length <= 5;
 }
 
 function recordForm(args) {
@@ -620,7 +651,12 @@ function recordForm(args) {
       select("Dự án cha", "parent_id", projectOptions((item) => !row || !lineage(item.id).some((item) => item.id === row.id)),
         row ? d.parent_id : args.project, "Dự án cấp cao nhất") +
       textarea("Mục đích", "purpose", d.purpose, 4000, true) + note,
-    person: () => nameInput("Họ và tên") + input("Email", "email", d.email, { type: "email", maxlength: 254 }) + note,
+    person: () => nameInput("Họ và tên") +
+      input("Email", "email", d.email, { type: "email", maxlength: 254 }) +
+      (row ? "" : `<div id="person-name-matches" class="person-matches wide" hidden>
+        <p id="person-match-status" role="status"></p>
+        <ul class="person-match-list"></ul><p id="person-match-more" class="help" hidden></p>
+      </div>`) + note,
     goal: () => requiredProject() + select("Loại mục tiêu", "type", goalTypes, d.type || "delivery") +
       nameInput("Tên mục tiêu") + input("Tiến độ (%)", "progress", d.progress ?? 0, { type: "number", min: 0, max: 100, required: true }) +
       input("Hạn hoàn thành", "due", d.due, { type: "date" }) + note,
@@ -680,6 +716,18 @@ function confirmRecord(id, action) {
       return { message: result.event ? "Đã lưu thay đổi." : "Trạng thái đã được lưu.", refresh: true,
         go: row.kind === "person" && action === "delete" ? "#/people" : undefined };
     });
+}
+
+function confirmPurgePerson(id) {
+  const row = byId.get(id);
+  if (row?.kind !== "person") return;
+  const revision = state.revision;
+  openDialog("Xóa hẳn nhân sự",
+    `<div class="form-stack"><p class="error-box">Hồ sơ <strong>${esc(row.data.name)}</strong> và các mốc thay đổi của hồ sơ sẽ bị xóa vĩnh viễn.</p>
+      <label class="check"><input type="checkbox" name="confirmed" required>Tôi xác nhận xóa hẳn hồ sơ này</label></div>`, async (form) => {
+      await api("person/purge", { id, revision, confirmed: form.has("confirmed") });
+      return { message: "Đã xóa hẳn hồ sơ nhân sự.", refresh: true, go: row.deleted ? undefined : "#/people" };
+    }, "Xóa hẳn", true);
 }
 
 function transferForm(id) {
@@ -756,6 +804,7 @@ const commands = {
   cancel: () => dialog.close(),
   edit: recordForm,
   "record-action": ({ id, action }) => confirmRecord(id, action),
+  "purge-person": ({ id }) => confirmPurgePerson(id),
   undo: ({ id }) => confirmUndo(id),
   transfer: ({ id }) => transferForm(id),
   "reload-backup": loadBackup,
@@ -797,6 +846,16 @@ document.addEventListener("click", async (event) => {
 
 dialog.addEventListener("cancel", (event) => {
   if ($("#dialog-submit").disabled) event.preventDefault();
+});
+
+dialogForm.addEventListener("input", (event) => {
+  if (event.target.name === "name") showPersonMatches(event.target.value);
+});
+
+dialogForm.addEventListener("click", (event) => {
+  if (event.target.closest("a[data-person-match]") && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
+    dialog.close();
+  }
 });
 
 dialogForm.addEventListener("submit", async (event) => {

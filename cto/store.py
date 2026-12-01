@@ -158,6 +158,41 @@ class Store:
                 raise d.DomainError("Thao tác không hợp lệ.")
             return self._apply(conn, records, [changed], action)
 
+    def purge_person(self, identifier, revision, confirmed):
+        if confirmed is not True:
+            raise d.DomainError("Hãy xác nhận xóa hẳn hồ sơ nhân sự.")
+        with self.connection(write=True) as conn:
+            self._guard(conn, revision)
+            records = self._records(conn)
+            row = records.get(identifier) if d.is_id(identifier) else None
+            if not row or row["kind"] != "person":
+                raise d.DomainError("Không tìm thấy hồ sơ nhân sự.", 404)
+
+            events = self._events(conn)
+            person_events = set()
+            linked_kinds = set()
+            for event in events:
+                changes = event["changes"]
+                if any(change["after"]["id"] == identifier for change in changes):
+                    if len(changes) != 1:
+                        raise d.DomainError("Hồ sơ này có mốc lịch sử chung với bản ghi khác.", 409)
+                    person_events.add(event["id"])
+                for change in changes:
+                    for version in (change["before"], change["after"]):
+                        if version and identifier in (version["data"].get("person_id"), version["data"].get("owner_id")):
+                            linked_kinds.add(d.KINDS[version["kind"]].lower())
+            if linked_kinds:
+                details = ", ".join(sorted(linked_kinds))
+                raise d.DomainError(f"Hồ sơ này có liên kết trong dữ liệu hoặc lịch sử ({details}). "
+                                    "Hãy dùng xóa mềm khi hồ sơ đủ điều kiện.", 409)
+            if any(event["id"] not in person_events and event["undo_of"] in person_events for event in events):
+                raise d.DomainError("Mốc lịch sử của hồ sơ được bản ghi khác tham chiếu.", 409)
+
+            conn.execute("PRAGMA secure_delete = ON")
+            conn.executemany("DELETE FROM events WHERE id=?", ((event_id,) for event_id in person_events))
+            conn.execute("DELETE FROM records WHERE id=?", (identifier,))
+            return {"revision": self._bump_revision(conn)}
+
     def transfer(self, payload):
         start = d.day("Ngày chuyển", True)(payload.get("start"))
         end = d.day("Ngày quay lại")(payload.get("end"))

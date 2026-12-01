@@ -10,7 +10,7 @@ from zipfile import ZipFile
 from cto import domain as d
 from cto.backups import Backups
 from cto.reports import report
-from cto.store import Store
+from cto.store import Store, validate_snapshot
 
 
 class WorkspaceTest(unittest.TestCase):
@@ -96,6 +96,54 @@ class WorkspaceTest(unittest.TestCase):
         self.store.undo(removed["id"], self.revision)
         self.store.undo(changed["event"]["id"], self.revision)
         self.assertEqual(self.store.view()["records"][-1]["data"]["progress"], 0)
+
+    def test_purge_person_removes_profile_and_history_from_portable_snapshot(self):
+        keep = self.project("Dự án cần giữ")
+        created = self.save("person", name="Hồ sơ nhập nhầm", email="", note="")
+        person_id = created["record"]["id"]
+        self.save("person", person_id, name="Hồ sơ đã sửa", email="", note="")
+        deleted = self.store.record_action(person_id, "delete", self.revision)
+        self.store.undo(deleted["event"]["id"], self.revision)
+        self.store.record_action(person_id, "delete", self.revision)
+        previous = self.revision
+        result = self.store.purge_person(person_id, previous, confirmed=True)
+        self.assertNotEqual(result["revision"], previous)
+        with self.assertRaisesRegex(d.DomainError, "Không tìm thấy thay đổi"):
+            self.store.undo(deleted["event"]["id"], self.revision)
+        records, events = validate_snapshot(self.store.export())
+        self.assertEqual(records, {keep["id"]: keep})
+        self.assertEqual(len(events), 1)
+
+    def test_purge_person_checks_confirmation_revision_and_kind(self):
+        project = self.project("Dự án")
+        old_revision = self.revision
+        person = self.save("person", name="Minh", email="", note="")["record"]
+        snapshot = self.store.view()
+        for identifier, revision, confirmed, status in [
+            (person["id"], self.revision, False, 400),
+            (person["id"], old_revision, True, 409),
+            (project["id"], self.revision, True, 404),
+        ]:
+            with self.assertRaises(d.DomainError) as problem:
+                self.store.purge_person(identifier, revision, confirmed)
+            self.assertEqual(problem.exception.status, status)
+            self.assertEqual(self.store.view(), snapshot)
+        self.store.purge_person(person["id"], self.revision, confirmed=True)
+        self.assertEqual(self.store.view()["records"], [project])
+
+    def test_purge_person_preserves_current_and_historical_references(self):
+        source, _, person, assignment = self.transfer_setup()
+        risk = self.save("risk", project_id=source["id"], name="Rủi ro", likelihood=3, impact=4, status="open",
+                         owner_id=person["id"], mitigation="", note="")["record"]
+        with self.assertRaisesRegex(d.DomainError, "phân công"):
+            self.store.purge_person(person["id"], self.revision, confirmed=True)
+        self.store.record_action(assignment["id"], "delete", self.revision)
+        self.save("risk", risk["id"], **{**risk["data"], "owner_id": None})
+        self.store.record_action(person["id"], "delete", self.revision)
+        snapshot = self.store.view()
+        with self.assertRaisesRegex(d.DomainError, "rủi ro"):
+            self.store.purge_person(person["id"], self.revision, confirmed=True)
+        self.assertEqual(self.store.view(), snapshot)
 
     def test_import_validates_replay_and_preserves_before_overwrite(self):
         self.project("Bản đầu")

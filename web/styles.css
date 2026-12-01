@@ -175,6 +175,12 @@ input[type=file] { font-size: .85rem; }
 .form-stack { display: grid; gap: 14px; }
 .form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 13px; }
 .form-grid .wide { grid-column: 1 / -1; }
+.person-matches { background: #f6f7ff; border: 1px solid #e1e4fa; border-radius: 8px; padding: 9px 12px; }
+.person-matches p { font-size: .88rem; }
+.person-match-list { list-style: none; padding: 0; margin: 5px 0 0; }
+.person-match-list li + li { border-top: 1px solid #e1e4fa; }
+.person-match-list a { display: flex; justify-content: space-between; gap: 3px 12px; flex-wrap: wrap; padding: 6px 0; overflow-wrap: anywhere; }
+.person-match-list small { color: var(--muted); }
 .help { display: block; color: var(--muted); font-weight: 450; font-size: .86rem; }
 .info-box { padding: 12px 13px; background: #eef1ff; border-radius: 8px; color: #374575; font-size: .89rem; }
 .error-box, .form-error { padding: 11px 13px; background: #fdebf0; border: 1px solid #f5cbd7; border-radius: 8px; color: #8b2441; font-size: .89rem; overflow-wrap: anywhere; }
