@@ -20,10 +20,11 @@ def seed(store):
         return result["record"]["id"]
 
     def project(name, purpose, status, parent_id=None, note=""):
-        return add("project", name=name, purpose=purpose, status=status, parent_id=parent_id, note=note)
+        return add("project", name=name, purpose=purpose, status=status, parent_id=parent_id, note=note,
+                   progress=55 if status == "active" else 0)
 
     core = project("Nền tảng thanh toán", "Chuẩn hóa xử lý giao dịch và đối soát tự động.", "active",
-                   note="Ưu tiên ổn định luồng giao dịch trước đợt mở rộng đối tác.")
+                note="Ưu tiên ổn định luồng giao dịch trước đợt mở rộng đối tác.")
     gateway = project("Cổng tích hợp đối tác", "Xây dựng API và quy trình onboarding đối tác.", "active", core)
     project("Bộ kiểm thử hợp đồng API", "Kiểm soát tương thích giữa API và đối tác.", "planned", gateway)
     internal = project("Cổng vận hành nội bộ", "Tập trung quy trình hỗ trợ và giám sát dịch vụ.", "active")
@@ -49,8 +50,8 @@ def seed(store):
     add("review", type="person", project_id=core, person_id=ids[0], date=day(-3), score=5,
         note="Chủ động điều phối rà soát chất lượng dịch vụ.")
     add("risk", project_id=gateway, name="Giới hạn lưu lượng từ đối tác", likelihood=4, impact=4,
-        status="mitigating", owner_id=ids[1], mitigation="Thử nghiệm hạn mức và thêm hàng đợi.", note="")
+        status="mitigating", owner_id=ids[1], mitigation="Thử nghiệm hạn mức và thêm hàng đợi.", note="", progress=45)
     add("risk", project_id=internal, name="Chậm đồng bộ quyền truy cập", likelihood=3, impact=5,
-        status="open", owner_id=ids[4], mitigation="Chốt lịch rà soát nhóm quyền với vận hành.", note="")
+        status="open", owner_id=ids[4], mitigation="Chốt lịch rà soát nhóm quyền với vận hành.", note="", progress=0)
     add("milestone", project_id=core, name="Chạy thử đối soát trên môi trường kiểm thử", date=day(6), note="")
     add("milestone", project_id=gateway, name="Kiểm thử tích hợp với đối tác đầu tiên", date=day(11), note="")

@@ -110,6 +110,8 @@ def report(view, scope, requested, include_children, person_id=None):
         groups[row["kind"]].append(row)
         if row["data"].get("project_id"):
             by_project[row["data"]["project_id"]][row["kind"]].append(row)
+    for row in view["inherited"]:
+        by_project[row["data"]["project_id"]][row["kind"]].append(row)
 
     def name(identifier):
         return d.label(records.get(identifier))
@@ -140,28 +142,35 @@ def report(view, scope, requested, include_children, person_id=None):
             data = records[key]["data"]
             related = by_project[key]
             goals = related["goal"]
-            progress = d.project_progress(goals)
+            progress = data["progress"] if data["status"] == "active" else None
             reviews = [r["data"] for r in related["review"] if r["data"]["type"] == "project"]
             latest = max(reversed(reviews), key=lambda item: item["date"], default={})
             rows.append([display_paths[key], name(data["parent_id"]), data["purpose"], data["note"],
                          d.PROJECT_STATES[data["status"]], progress / 100 if progress is not None else None,
                          len({a["data"]["person_id"] for a in related["assignment"] if d.active_on(a["data"], when)}),
                          sum(bool(g["data"]["due"] and g["data"]["due"] < when and g["data"]["progress"] < 100) for g in goals),
-                         sum(r["data"]["status"] != "resolved" and r["data"]["impact"] * r["data"]["likelihood"] >= 15 for r in related["risk"]),
+                         sum(r["data"]["status"] != "resolved" and r["data"]["progress"] < 100
+                             and r["data"]["impact"] * r["data"]["likelihood"] >= 15 for r in related["risk"]),
                          latest.get("score"), latest.get("date")])
         sheets.append(("Dự án", rows, (6,)))
         details = [
             ("goal", "Mục tiêu", ["Mục tiêu", "Loại", "Tiến độ", "Hạn", "Ghi chú"],
              lambda x: [x["name"], d.GOAL_TYPES[x["type"]], x["progress"] / 100, x["due"], x["note"]], (4,)),
-            ("risk", "Rủi ro", ["Rủi ro", "Khả năng", "Ảnh hưởng", "Điểm", "Trạng thái", "Phụ trách", "Phương án", "Ghi chú"],
+            ("risk", "Rủi ro", ["Rủi ro", "Khả năng", "Ảnh hưởng", "Điểm", "Trạng thái", "Tiến độ", "Phụ trách", "Phương án", "Ghi chú"],
              lambda x: [x["name"], x["likelihood"], x["impact"], x["likelihood"] * x["impact"],
-                        d.RISK_STATES[x["status"]], name(x["owner_id"]), x["mitigation"], x["note"]], ()),
+                        d.RISK_STATES[x["status"]], x["progress"] / 100, name(x["owner_id"]), x["mitigation"], x["note"]], (7,)),
             ("milestone", "Cột mốc", ["Cột mốc", "Ngày", "Ghi chú"],
              lambda x: [x["name"], x["date"], x["note"]], ()),
         ]
         for kind, title, fields, extract, percent in details:
-            rows = [["Dự án", *fields]]
-            rows.extend([display_paths[key], *extract(row["data"])] for key in projects for row in by_project[key][kind])
+            source_column = kind in {"goal", "risk"}
+            rows = [["Dự án", *fields] + (["Kế thừa từ"] if source_column else [])]
+            for key in projects:
+                for row in by_project[key][kind]:
+                    values = [display_paths[key], *extract(row["data"])]
+                    if source_column:
+                        values.append(display_paths.get(row.get("source_project_id")))
+                    rows.append(values)
             sheets.append((title, rows, percent))
 
     people = {row["id"] for row in groups["person"]} if not person_id else {person_id}

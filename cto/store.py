@@ -34,6 +34,14 @@ class Store:
                         conn.execute(statement)
                 conn.execute("INSERT INTO metadata VALUES ('revision', ?)", (d.new_id(),))
                 conn.execute(f"PRAGMA user_version = {d.VERSION}")
+            elif version == 1:
+                records, events = validate_snapshot({**self._export(conn), "schema_version": 1})
+                for row in records.values():
+                    self._write_record(conn, row)
+                conn.executemany("UPDATE events SET payload=? WHERE id=?",
+                                 ((json.dumps(event, ensure_ascii=False), event["id"]) for event in events))
+                self._bump_revision(conn)
+                conn.execute(f"PRAGMA user_version = {d.VERSION}")
             elif version != d.VERSION:
                 raise RuntimeError(f"Phiên bản SQLite {version} chưa được hỗ trợ.")
 
@@ -74,8 +82,9 @@ class Store:
 
     def view(self):
         with self.connection() as conn:
-            return {"revision": self._revision(conn), "today": d.today(),
-                    "records": list(self._records(conn).values()), "events": self._events(conn)}
+            records = list(self._records(conn).values())
+            return {"revision": self._revision(conn), "today": d.today(), "schema_version": d.VERSION,
+                    "records": records, "inherited": list(d.inherited_items(records)), "events": self._events(conn)}
 
     @staticmethod
     def _write_record(conn, row):
@@ -136,7 +145,26 @@ class Store:
                         action = "close"
                     elif current["data"]["status"] == "closed":
                         action = "reopen"
-            result = self._apply(conn, records, [row], action)
+            changes = [row]
+            if kind == "project" and identifier is None and row["data"]["parent_id"]:
+                when = d.today()
+                for assigned in records.values():
+                    if assigned["kind"] != "assignment" or assigned["deleted"]:
+                        continue
+                    assignment = assigned["data"]
+                    if assignment["project_id"] == row["data"]["parent_id"] and d.active_on(assignment, when):
+                        changes.append(self._row("assignment", {**assignment, "project_id": row["id"], "start": when}))
+            elif kind == "inherited_progress":
+                data = row["data"]
+                project = self._find(records, data["project_id"], "project")
+                source = self._find(records, data["source_id"])
+                projects = {key: item for key, item in records.items()
+                            if item["kind"] == "project" and not item["deleted"]}
+                if source["kind"] not in {"goal", "risk"} or source["data"]["project_id"] not in d.ancestors(project["id"], projects):
+                    raise d.DomainError("Dự án không còn kế thừa mục tiêu hoặc rủi ro này.", 409)
+                if identifier is not None and any(current["data"][key] != data[key] for key in ("project_id", "source_id")):
+                    raise d.DomainError("Tiến độ kế thừa phải gắn với dự án và bản ghi gốc ban đầu.")
+            result = self._apply(conn, records, changes, action)
             return {**result, "record": row}
 
     def record_action(self, identifier, action, revision):
@@ -191,6 +219,41 @@ class Store:
             conn.execute("PRAGMA secure_delete = ON")
             conn.executemany("DELETE FROM events WHERE id=?", ((event_id,) for event_id in person_events))
             conn.execute("DELETE FROM records WHERE id=?", (identifier,))
+            return {"revision": self._bump_revision(conn)}
+
+    def purge_project(self, identifier, revision, confirmed):
+        if confirmed is not True:
+            raise d.DomainError("Hãy xác nhận xóa hẳn dự án.")
+        with self.connection(write=True) as conn:
+            self._guard(conn, revision)
+            records = self._records(conn)
+            self._find(records, identifier, "project")
+            if any(row["kind"] == "project" and not row["deleted"] and row["data"]["parent_id"] == identifier
+                   for row in records.values()):
+                raise d.DomainError("Hãy chuyển hoặc xóa các dự án con trước khi xóa hẳn dự án này.", 409)
+
+            removed = {row["id"] for row in records.values() if row["data"].get("project_id") == identifier}
+            removed.add(identifier)
+            removed.update(row["id"] for row in records.values()
+                           if row["kind"] == "inherited_progress" and row["data"]["source_id"] in removed)
+            d.check_records({key: row for key, row in records.items() if key not in removed})
+
+            events = self._events(conn)
+            changed, erased = [], set()
+            for event in events:
+                changes = [change for change in event["changes"] if change["after"]["id"] not in removed]
+                if not changes:
+                    erased.add(event["id"])
+                elif changes != event["changes"]:
+                    changed.append({**event, "changes": changes})
+            if any(event["id"] not in erased and event["undo_of"] in erased for event in events):
+                raise d.DomainError("Lịch sử của dự án có mốc dùng chung với dữ liệu khác.", 409)
+
+            conn.execute("PRAGMA secure_delete = ON")
+            conn.executemany("DELETE FROM records WHERE id=?", ((key,) for key in removed))
+            conn.executemany("DELETE FROM events WHERE id=?", ((key,) for key in erased))
+            conn.executemany("UPDATE events SET payload=? WHERE id=?",
+                             ((json.dumps(event, ensure_ascii=False), event["id"]) for event in changed))
             return {"revision": self._bump_revision(conn)}
 
     def transfer(self, payload):
@@ -273,29 +336,35 @@ def _timestamp(value):
         return False
 
 
-def _row_shape(row):
+def _row_shape(row, legacy=False):
     if (not isinstance(row, dict) or row.keys() != {"id", "kind", "data", "deleted"}
-            or not d.is_id(row["id"]) or type(row["deleted"]) is not bool
-            or d.normalize(row["kind"], row["data"]) != row["data"]):
+            or not d.is_id(row["id"]) or type(row["deleted"]) is not bool or not isinstance(row["data"], dict)):
+        raise d.DomainError("Bản ghi trong bản sao lưu không hợp lệ.")
+    if legacy and row["kind"] in ("project", "risk") and "progress" not in row["data"]:
+        progress = 100 if row["kind"] == "risk" and row["data"].get("status") == "resolved" else 0
+        row = {**row, "data": {**row["data"], "progress": progress}}
+    if d.normalize(row["kind"], row["data"]) != row["data"]:
         raise d.DomainError("Bản ghi trong bản sao lưu không hợp lệ.")
     return row
 
 
 def validate_snapshot(snapshot):
     if (not isinstance(snapshot, dict) or snapshot.get("format") != d.FORMAT
-            or type(snapshot.get("schema_version")) is not int or snapshot["schema_version"] != d.VERSION):
+            or type(snapshot.get("schema_version")) is not int or snapshot["schema_version"] not in (1, d.VERSION)):
         raise d.DomainError("Tệp không đúng định dạng CTO Workspace hoặc phiên bản chưa được hỗ trợ.")
     if (not _timestamp(snapshot.get("exported_at"))
             or not isinstance(snapshot.get("records"), list) or not isinstance(snapshot.get("events"), list)):
         raise d.DomainError("Bản sao lưu thiếu dữ liệu hoặc lịch sử.")
+    legacy = snapshot["schema_version"] == 1
     records = {}
     for raw in snapshot["records"]:
-        row = _row_shape(raw)
+        row = _row_shape(raw, legacy)
         if row["id"] in records:
             raise d.DomainError("Bản sao lưu chứa mã bản ghi trùng lặp.")
         records[row["id"]] = row
     replay = {}
     event_ids = set()
+    events = []
     for event in snapshot["events"]:
         if (not isinstance(event, dict) or event.keys() != {"id", "at", "action", "undo_of", "changes"}
                 or not d.is_id(event["id"]) or event["id"] in event_ids
@@ -309,18 +378,21 @@ def validate_snapshot(snapshot):
             raise d.DomainError("Bản sao lưu chứa liên kết lịch sử không hợp lệ.")
         event_ids.add(event["id"])
         changed_ids = set()
+        changes = []
         for change in event["changes"]:
             if not isinstance(change, dict) or change.keys() != {"before", "after"}:
                 raise d.DomainError("Bản sao lưu chứa thay đổi không hợp lệ.")
-            before = _row_shape(change["before"]) if change["before"] is not None else None
-            after = _row_shape(change["after"])
+            before = _row_shape(change["before"], legacy) if change["before"] is not None else None
+            after = _row_shape(change["after"], legacy)
             identifier = after["id"]
             if (identifier in changed_ids or replay.get(identifier) != before or before == after
                     or (before and before["kind"] != after["kind"]) or (before is None and after["deleted"])):
                 raise d.DomainError("Chuỗi thay đổi trong bản sao lưu không nhất quán.")
             changed_ids.add(identifier)
             replay[identifier] = after
+            changes.append({"before": before, "after": after})
+        events.append({**event, "changes": changes})
     if replay != records:
         raise d.DomainError("Dữ liệu hiện tại không khớp với lịch sử trong bản sao lưu.")
     d.check_records(records)
-    return records, snapshot["events"]
+    return records, events

@@ -1,22 +1,24 @@
-"""Version 1 of the portable CTO data model."""
+"""Portable CTO data model and project inheritance."""
+from collections import defaultdict
 from datetime import date, datetime, timezone
 from uuid import UUID, uuid4
 
 FORMAT = "cto-workspace"
-VERSION = 1
+VERSION = 2
 
 ROLES = {
     "backend": "Dev Backend", "frontend": "Dev Frontend", "tester": "Tester",
     "si": "SI", "manager": "Manager", "other": "Khác",
 }
 PROJECT_STATES = {"planned": "Lên kế hoạch", "active": "Đang thực hiện",
-                  "hold": "Tạm dừng", "closed": "Đã đóng"}
+                  "operating": "Đang hoạt động", "hold": "Tạm dừng", "closed": "Đã đóng"}
 GOAL_TYPES = {"delivery": "Mục tiêu dự án", "technical": "Mục tiêu kỹ thuật"}
 RISK_STATES = {"open": "Đang theo dõi", "mitigating": "Đang xử lý", "resolved": "Đã xử lý"}
 REVIEW_TYPES = {"project": "Dự án", "person": "Nhân sự"}
 KINDS = {
     "project": "Dự án", "person": "Nhân sự", "assignment": "Phân công",
     "goal": "Mục tiêu", "risk": "Rủi ro", "review": "Đánh giá", "milestone": "Cột mốc",
+    "inherited_progress": "Tiến độ kế thừa",
 }
 
 
@@ -96,21 +98,24 @@ def reference(label, required=False):
 
 TITLE = string("Tên", 180, True)
 NOTE = string("Ghi chú", 10000)
+PROGRESS = integer("Tiến độ", 0, 100)
 FIELDS = {
-    "project": {"name": TITLE, "purpose": string("Mục đích", 4000, True),
+    "project": {"name": TITLE, "purpose": string("Mục đích", 4000),
                 "note": NOTE, "status": choice("Trạng thái", PROJECT_STATES),
-                "parent_id": reference("Dự án cha")},
+                "parent_id": reference("Dự án cha"), "progress": PROGRESS},
     "person": {"name": TITLE, "email": string("Email", 254), "note": NOTE},
     "assignment": {"project_id": reference("Dự án", True), "person_id": reference("Nhân sự", True),
                    "role": choice("Vai trò", ROLES), "start": day("Ngày bắt đầu", True),
                    "end": day("Ngày kết thúc"), "note": NOTE},
     "goal": {"project_id": reference("Dự án", True), "name": TITLE,
              "type": choice("Loại mục tiêu", GOAL_TYPES),
-             "progress": integer("Tiến độ", 0, 100), "due": day("Hạn hoàn thành"), "note": NOTE},
+             "progress": PROGRESS, "due": day("Hạn hoàn thành"), "note": NOTE},
     "risk": {"project_id": reference("Dự án", True), "name": TITLE,
              "likelihood": integer("Khả năng xảy ra", 1, 5), "impact": integer("Mức ảnh hưởng", 1, 5),
              "status": choice("Trạng thái", RISK_STATES), "owner_id": reference("Người phụ trách"),
-             "mitigation": string("Phương án xử lý", 10000), "note": NOTE},
+             "mitigation": string("Phương án xử lý", 10000), "note": NOTE, "progress": PROGRESS},
+    "inherited_progress": {"project_id": reference("Dự án", True),
+                           "source_id": reference("Mục tiêu hoặc rủi ro gốc", True), "progress": PROGRESS},
     "review": {"type": choice("Đối tượng", REVIEW_TYPES), "project_id": reference("Dự án", True),
                "person_id": reference("Nhân sự"), "date": day("Ngày đánh giá", True),
                "score": integer("Điểm", 1, 5), "note": string("Nhận xét", 10000, True)},
@@ -147,6 +152,7 @@ def check_records(records):
 
     parents = {}
     assignments = {}
+    overrides = set()
     for key, row in active.items():
         kind, data = row["kind"], row["data"]
         if kind == "project":
@@ -159,6 +165,12 @@ def check_records(records):
         if kind == "assignment":
             identity = (data["person_id"], data["project_id"], data["role"])
             assignments.setdefault(identity, []).append(data)
+        elif kind == "inherited_progress":
+            origin = records.get(data["source_id"])
+            key = (data["project_id"], data["source_id"])
+            if not origin or origin["kind"] not in {"goal", "risk"} or key in overrides:
+                raise DomainError("Tiến độ kế thừa trùng hoặc thiếu bản ghi gốc.")
+            overrides.add(key)
 
     checked = set()
     for key in parents:
@@ -199,5 +211,35 @@ def descendants(project_ids, records):
     return found
 
 
-def project_progress(goals):
-    return int(sum(goal["data"]["progress"] for goal in goals) / len(goals) + 0.5) if goals else None
+def ancestors(project_id, projects):
+    parent = projects[project_id]["data"]["parent_id"]
+    while parent is not None:
+        yield parent
+        parent = projects[parent]["data"]["parent_id"]
+
+
+def inherited_items(records):
+    projects = {}
+    sources = defaultdict(list)
+    overrides = {}
+    for row in records:
+        if row["deleted"]:
+            continue
+        kind, data = row["kind"], row["data"]
+        if kind == "project":
+            projects[row["id"]] = row
+        elif kind in {"goal", "risk"}:
+            sources[data["project_id"]].append(row)
+        elif kind == "inherited_progress":
+            overrides[(data["project_id"], data["source_id"])] = row
+    for key in projects:
+        for parent in ancestors(key, projects):
+            for source in sources[parent]:
+                origin = source["id"]
+                override = overrides.get((key, origin))
+                progress = override["data"]["progress"] if override else 0
+                data = {**source["data"], "project_id": key, "progress": progress}
+                if source["kind"] == "risk":
+                    data["status"] = "resolved" if progress == 100 else "mitigating" if progress else "open"
+                yield {**source, "id": f"{key}:{origin}", "data": data, "source_id": origin,
+                       "source_project_id": parent, "override_id": override["id"] if override else None}

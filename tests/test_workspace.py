@@ -1,5 +1,7 @@
 import copy
 import io
+import json
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -29,7 +31,7 @@ class WorkspaceTest(unittest.TestCase):
 
     def project(self, name, parent=None):
         return self.save("project", name=name, parent_id=parent, purpose="Cải thiện chất lượng",
-                         note="", status="active")["record"]
+                         note="", status="active", progress=0)["record"]
 
     def transfer_setup(self, end=None):
         source, target = self.project("Gốc"), self.project("Đích")
@@ -53,6 +55,92 @@ class WorkspaceTest(unittest.TestCase):
         rows = self.store.view()["records"]
         self.assertEqual(len(d.descendants([root["id"]], rows)), 13)
         self.assertTrue(all(row["data"]["status"] == "active" for row in rows))
+
+    def test_child_copies_current_assignments_and_supports_multiple_roles(self):
+        parent = self.project("Gốc")
+        person = self.save("person", name="Minh", email="", note="")["record"]
+        for role, end in [("backend", None), ("tester", None), ("si", "2025-01-01")]:
+            self.save("assignment", project_id=parent["id"], person_id=person["id"], role=role,
+                      start="2024-01-01", end=end, note="")
+        child = self.project("Con", parent["id"])
+        rows = [row for row in self.store.view()["records"] if row["data"].get("project_id") == child["id"]]
+        self.assertEqual({row["data"]["role"] for row in rows}, {"backend", "tester"})
+        self.assertTrue(all(row["data"]["start"] == d.today() for row in rows))
+        self.store.record_action(rows[0]["id"], "delete", self.revision)
+        original = [row for row in self.store.view()["records"]
+                    if row["data"].get("project_id") == parent["id"] and not row["deleted"]]
+        self.assertEqual(len(original), 3)
+
+    def test_goals_and_risks_sync_across_levels_with_separate_progress(self):
+        parent = self.project("Gốc")
+        child = self.project("Con", parent["id"])
+        grandchild = self.project("Cháu", child["id"])
+        goal = self.save("goal", project_id=parent["id"], name="Mục tiêu mới", type="technical",
+                         progress=100, due=None, note="")["record"]
+        risk = self.save("risk", project_id=parent["id"], name="Rủi ro mới", likelihood=3, impact=5,
+                         status="resolved", owner_id=None, mitigation="", note="", progress=100)["record"]
+        initial = self.store.view()["inherited"]
+        self.assertEqual(len(initial), 4)
+        self.assertTrue(all(row["data"]["progress"] == 0 for row in initial))
+        for source in (goal, risk):
+            self.save("inherited_progress", project_id=child["id"], source_id=source["id"], progress=100)
+        self.assertEqual([row["data"]["status"] for row in self.store.view()["inherited"] if row["kind"] == "risk"],
+                         ["resolved", "open"])
+        self.save("goal", goal["id"], **{**goal["data"], "name": "Mục tiêu đã đổi tên", "progress": 40})
+        self.assertEqual({row["data"]["name"] for row in self.store.view()["inherited"] if row["kind"] == "goal"},
+                         {"Mục tiêu đã đổi tên"})
+        self.assertEqual({row["data"]["progress"] for row in self.store.view()["inherited"]
+                          if row["data"]["project_id"] == grandchild["id"]}, {0})
+        removed = self.store.record_action(goal["id"], "delete", self.revision)["event"]
+        self.assertTrue(all(row["kind"] == "risk" for row in self.store.view()["inherited"]))
+        self.store.undo(removed["id"], self.revision)
+        self.assertIn(100, [row["data"]["progress"] for row in self.store.view()["inherited"] if row["kind"] == "goal"])
+        validate_snapshot(self.store.export())
+
+    def test_purge_project_keeps_other_side_of_transfer_and_rejects_a_parent(self):
+        source, target, person, assigned = self.transfer_setup()
+        child = self.project("Con", source["id"])
+        with self.assertRaisesRegex(d.DomainError, "dự án con"):
+            self.store.purge_project(source["id"], self.revision, confirmed=True)
+        self.store.purge_project(child["id"], self.revision, confirmed=True)
+        transfer = self.store.transfer({"revision": self.revision, "id": assigned["id"], "mode": "permanent",
+                                        "project_id": target["id"], "role": "si", "start": "2026-03-01",
+                                        "end": None, "note": ""})["event"]
+        self.store.purge_project(source["id"], self.revision, confirmed=True)
+        records, events = validate_snapshot(self.store.export())
+        self.assertEqual({row["kind"] for row in records.values()}, {"project", "person", "assignment"})
+        self.assertIn(person["id"], records)
+        self.assertIn(target["id"], records)
+        self.assertNotIn(source["id"], records)
+        surviving = next(event for event in events if event["id"] == transfer["id"])
+        self.assertEqual(len(surviving["changes"]), 1)
+        self.store.undo(surviving["id"], self.revision)
+        validate_snapshot(self.store.export())
+
+    def test_migrates_v1_sqlite_and_snapshot_without_losing_history(self):
+        project = self.project("Cũ")
+        risk = self.save("risk", project_id=project["id"], name="Đã xử lý", likelihood=1, impact=1, status="resolved",
+                         owner_id=None, mitigation="", note="", progress=100)["record"]
+        snapshot = self.store.export()
+        snapshot["schema_version"] = 1
+        for row in snapshot["records"]:
+            row["data"].pop("progress")
+        for event in snapshot["events"]:
+            for change in event["changes"]:
+                change["after"]["data"].pop("progress")
+        records, events = validate_snapshot(snapshot)
+        self.assertEqual(records[project["id"]]["data"]["progress"], 0)
+        self.assertEqual(records[risk["id"]]["data"]["progress"], 100)
+        with self.store.connection(write=True) as conn:
+            for row in snapshot["records"]:
+                self.store._write_record(conn, row)
+            for event in snapshot["events"]:
+                conn.execute("UPDATE events SET payload=? WHERE id=?", (json.dumps(event), event["id"]))
+            conn.execute("PRAGMA user_version=1")
+        updated = Store(self.store.filename)
+        self.assertEqual(updated.view()["events"], events)
+        with sqlite3.connect(updated.filename) as conn:
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], d.VERSION)
 
     def test_temporary_transfer_and_restore_as_group(self):
         source, target, person, assigned = self.transfer_setup("2026-05-01")
@@ -134,7 +222,7 @@ class WorkspaceTest(unittest.TestCase):
     def test_purge_person_preserves_current_and_historical_references(self):
         source, _, person, assignment = self.transfer_setup()
         risk = self.save("risk", project_id=source["id"], name="Rủi ro", likelihood=3, impact=4, status="open",
-                         owner_id=person["id"], mitigation="", note="")["record"]
+                         owner_id=person["id"], mitigation="", note="", progress=0)["record"]
         with self.assertRaisesRegex(d.DomainError, "phân công"):
             self.store.purge_person(person["id"], self.revision, confirmed=True)
         self.store.record_action(assignment["id"], "delete", self.revision)

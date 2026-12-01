@@ -105,6 +105,10 @@ main { max-width: 1600px; margin: 0 auto; padding: 30px 34px 52px; outline: none
 .pill.planned, .pill.info { background: #eae9ff; color: #4540ad; }
 .pill.hold, .pill.warn { background: #fff0d9; color: #8c480b; }
 .pill.high { background: #fce6ec; color: #9c2243; }
+.pill.operating, .pill.done { background: #deeeff; color: #143e9b; }
+.pill.done { font-weight: 800; }
+.completed { background: #f5faff; }
+.completed h3, .completed .tree-info a { font-weight: 800; }
 .list { display: grid; margin: 0; padding: 0; list-style: none; }
 .list-row { display: flex; justify-content: space-between; gap: 14px; padding: 13px 18px; border-bottom: 1px solid #edf0f5; min-width: 0; align-items: flex-start; }
 .list-row:last-child { border-bottom: 0; }
@@ -116,7 +120,7 @@ main { max-width: 1600px; margin: 0 auto; padding: 30px 34px 52px; outline: none
 .attention-label { font-weight: 650; font-size: .88rem; }
 .attention-list { display: grid; gap: 8px; margin: 0; list-style: none; padding: 0; }
 .attention-list li { display: grid; gap: 2px; font-size: .9rem; color: #43516b; }
-.progress { display: flex; align-items: center; gap: 8px; font-size: .86rem; font-variant-numeric: tabular-nums; }
+.progress { display: flex; align-items: center; gap: 6px; font-size: .86rem; font-variant-numeric: tabular-nums; }
 progress { appearance: none; border: 0; border-radius: 9px; display: block; width: min(100%, 115px); height: 7px; color: #6357e7; background: #e9e9fa; }
 progress::-webkit-progress-bar { background: #e9e9fa; border-radius: 9px; }
 progress::-webkit-progress-value { background: #6357e7; border-radius: 9px; }
@@ -224,7 +228,7 @@ dialog::backdrop { background: #131d36a0; }
   .metric { padding: 12px; }
   .tree-row { grid-template-columns: minmax(0, 1fr) minmax(82px, .55fr); gap: 3px 8px; }
   .tree-info { grid-column: 1 / -1; }
-  .tree-row .pill, .tree-row .progress { margin-left: 22px; }
+  .tree-row > div > .pill, .tree-row .progress { margin-left: 22px; }
   .tree ul { padding-left: 9px; margin-left: 5px; }
   .list-row { flex-wrap: wrap; }
   .list-row .actions { margin-left: auto; }

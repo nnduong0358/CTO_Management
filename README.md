@@ -16,13 +16,13 @@ Trên Windows có thể dùng `py -3 app.py`. Mở [CTO Workspace trên máy](ht
 
 ## Quy trình quản lý
 
-1. **Dự án**. Tạo dự án với mục đích và ghi chú. Chọn dự án cha để tạo cây nhiều cấp. Từng dự án có thể đóng hoặc mở lại độc lập. Dùng bộ lọc **Đã đóng** để xem lại.
-2. **Mục tiêu và rủi ro**. Cập nhật tiến độ từ 0 đến 100%, hạn và ghi chú cho mục tiêu dự án hoặc kỹ thuật. Tiến độ hiển thị là trung bình các mục tiêu trực tiếp. Điểm rủi ro bằng khả năng nhân ảnh hưởng, mỗi yếu tố từ 1 đến 5. Điểm từ 15 được theo dõi ở mức cao cho đến khi xử lý xong.
-3. **Nhân sự và đánh giá**. Tạo hồ sơ nhân sự, rồi phân công theo vai trò và thời gian ở từng dự án. Ngày kết thúc là ngày đầu tiên phân công hết hiệu lực. Điều chuyển tạm thời tạo phân công trở về từ ngày quay lại. Điều chuyển lâu dài kết thúc phân công nguồn và mở phân công đích. Đánh giá dự án hoặc nhân sự theo thang 1–5 kèm nhận xét.
-4. **Lịch sử và khôi phục**. Bấm **Lưu** ở mỗi biểu mẫu. Mở **Dòng thời gian** của dự án để xem cột mốc và các thay đổi. Trong **Lịch sử**, mở **Chi tiết thay đổi** để so sánh trước và sau, khôi phục mục xóa mềm hoặc hoàn tác. Nếu bản ghi đã đổi, hoàn tác các mốc mới hơn trước. Khi một hồ sơ còn được tham chiếu, công cụ yêu cầu xử lý các bản ghi liên quan trước khi xóa mềm.
+1. **Dự án**. Tên là trường bắt buộc. Chọn dự án cha để tạo cây nhiều cấp. Trạng thái gồm **Lên kế hoạch**, **Đang thực hiện**, **Đang hoạt động**, **Tạm dừng** và **Đã đóng**. Khi đang thực hiện, nhập tiến độ dự án thủ công. **Xóa hẳn** cần xác nhận và xóa kèm dữ liệu của dự án. Hãy chuyển hoặc xóa các dự án con trước khi xóa hẳn dự án cha.
+2. **Mục tiêu và rủi ro**. Mỗi mục có tiến độ thủ công từ 0 đến 100% và nổi bật với nhãn **DONE** khi đạt 100%. Dự án con kế thừa các mục từ các cấp cha, đồng thời có thể tạo mục riêng. Chỉnh thông tin chung hoặc xóa mềm ở mục gốc. Tiến độ kế thừa bắt đầu từ 0% và lưu riêng từng dự án. Điểm rủi ro bằng khả năng nhân ảnh hưởng, mỗi yếu tố từ 1 đến 5. Điểm từ 15 được theo dõi ở mức cao cho đến khi xử lý xong.
+3. **Nhân sự và đánh giá**. Mỗi nhân sự có thể giữ nhiều vai trò trong một hoặc nhiều dự án. Khi tạo dự án con, công cụ sao chép các phân công đang hiệu lực của dự án cha để có thể chỉnh riêng. Ngày kết thúc là ngày đầu tiên phân công hết hiệu lực. Điều chuyển tạm thời tạo phân công trở về từ ngày quay lại. Điều chuyển lâu dài kết thúc phân công nguồn và mở phân công đích. Đánh giá dự án hoặc nhân sự theo thang 1–5 kèm nhận xét.
+4. **Lịch sử và khôi phục**. Bấm **Lưu** ở mỗi biểu mẫu. **Dòng thời gian** hiển thị các mốc quan trọng như đổi trạng thái dự án, hoàn thành mục tiêu, đổi mức rủi ro và điều chuyển. Dùng **Xem mục hoàn tác** hoặc chọn **Hoàn tác chỉnh sửa thường ngày** trong **Lịch sử** để xem và hoàn tác những chỉnh sửa khác. Nếu bản ghi đã đổi, hoàn tác các mốc mới hơn trước.
 5. **Báo cáo Excel**. Chọn báo cáo toàn bộ, chọn một hoặc nhiều dự án kèm tùy chọn gồm dự án con, hoặc chọn báo cáo nhân sự. Tệp có các trang tính tương ứng cho dự án, mục tiêu, rủi ro, cột mốc, nhân sự, phân công và đánh giá.
 
-Khi thêm nhân sự, nhập họ tên để xem hồ sơ tương tự trong danh bạ. Có thể tìm bằng tên không dấu và mở hồ sơ từ gợi ý. Với hồ sơ tạo nhầm, chọn **Xóa hẳn** trong hồ sơ hoặc ở mốc xóa mềm trong **Lịch sử**, rồi xác nhận. Thao tác xóa hồ sơ và các thay đổi của hồ sơ khỏi dữ liệu đang dùng. Hồ sơ từng liên kết với phân công, đánh giá hoặc rủi ro cần được giữ để bảo toàn lịch sử. Tệp sao lưu có trước thời điểm xóa có thể còn chứa hồ sơ.
+Khi thêm nhân sự, nhập họ tên để xem hồ sơ tương tự trong danh bạ. Có thể tìm bằng tên không dấu và mở hồ sơ từ gợi ý. Với hồ sơ tạo nhầm, chọn **Xóa hẳn** trong hồ sơ hoặc ở mốc xóa mềm thuộc mục hoàn tác trong **Lịch sử**, rồi xác nhận. Hồ sơ từng liên kết với phân công, đánh giá hoặc rủi ro cần được giữ để bảo toàn lịch sử. Tệp sao lưu có trước thời điểm xóa có thể còn chứa dữ liệu đã xóa hẳn.
 
 ## Dữ liệu, nhập và sao lưu
 
@@ -43,9 +43,9 @@ Dùng `--data-dir /duong/dan` để chọn vị trí khác. Màn hình **Sao lư
 
 ## Quy chuẩn phiên bản dữ liệu
 
-- SQLite dùng `PRAGMA user_version`. Phiên bản 1 có bảng `records` theo UUID, `events` theo thứ tự ghi và `metadata` cho phiên bản làm việc. Mỗi lần lưu nghiệp vụ kiểm tra liên kết, cập nhật dữ liệu và thêm lịch sử trong cùng giao dịch. Phiên bản làm việc thay đổi sau mỗi lần ghi để phát hiện biểu mẫu cũ giữa các cửa sổ.
-- Tệp trao đổi có `format: "cto-workspace"`, `schema_version: 1`, `exported_at`, `records` và `events`. Một bản ghi có `id`, `kind`, `data` và `deleted`. Mỗi sự kiện có `id`, `at`, `action`, `undo_of` và danh sách cặp `before`/`after`. Các trường nghiệp vụ được định nghĩa trong `cto/domain.py`. Ngày nghiệp vụ dùng `YYYY-MM-DD`. Dấu thời gian dùng ISO 8601 có múi giờ.
-- Khi đổi định dạng, tăng phiên bản và thêm bước chuyển đổi snapshot và SQLite. Phiên bản 1 kiểm tra định dạng và đối chiếu trạng thái nhập với lịch sử đã phát lại trước khi ghi đè.
+- SQLite dùng `PRAGMA user_version`. Các bảng gồm `records` theo UUID, `events` theo thứ tự ghi và `metadata` cho phiên bản làm việc. Mỗi lần lưu cập nhật dữ liệu và nhật ký hoàn tác trong cùng giao dịch. Phiên bản làm việc thay đổi sau mỗi lần ghi để phát hiện biểu mẫu cũ giữa các cửa sổ.
+- Tệp trao đổi có `format: "cto-workspace"`, `schema_version: 2`, `exported_at`, `records` và `events`. Một bản ghi có `id`, `kind`, `data` và `deleted`. Mỗi sự kiện có `id`, `at`, `action`, `undo_of` và danh sách cặp `before`/`after`. Các trường nghiệp vụ được định nghĩa trong `cto/domain.py`. Ngày nghiệp vụ dùng `YYYY-MM-DD`. Dấu thời gian dùng ISO 8601 có múi giờ.
+- SQLite và tệp JSON phiên bản 1 được chuyển tự động sang phiên bản 2. Tiến độ dự án cũ bắt đầu ở 0% để có thể nhập thủ công. Rủi ro cũ đã xử lý được chuyển thành 100%, các rủi ro còn lại bắt đầu ở 0%. Bản nhập được đối chiếu với nhật ký đã phát lại trước khi ghi đè.
 
 ## Kiểm thử và quản lý mã nguồn
 
