@@ -179,6 +179,7 @@ input[type=file] { font-size: .85rem; }
 .form-stack { display: grid; gap: 14px; }
 .form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 13px; }
 .form-grid .wide { grid-column: 1 / -1; }
+.role-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(125px, 1fr)); gap: 6px 12px; }
 .person-matches { background: #f6f7ff; border: 1px solid #e1e4fa; border-radius: 8px; padding: 9px 12px; }
 .person-matches p { font-size: .88rem; }
 .person-match-list { list-style: none; padding: 0; margin: 5px 0 0; }

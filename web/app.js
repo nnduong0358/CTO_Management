@@ -721,7 +721,11 @@ function recordForm(args) {
       select("Trạng thái", "status", riskStates, d.status || "open") +
       select("Người phụ trách", "owner_id", personOptions(), d.owner_id, "Chưa phân công") +
       progressInput(d.progress) + textarea("Phương án xử lý", "mitigation", d.mitigation, 10000) + note,
-    assignment: () => requiredProject() + requiredPerson() + select("Vai trò", "role", roles, d.role || "backend") +
+    assignment: () => requiredProject() + requiredPerson() + (row ? select("Vai trò", "role", roles, d.role) :
+      `<fieldset class="wide"><legend>Vai trò · Chọn một hoặc nhiều</legend><div class="role-options">
+        ${Object.entries(roles).map(([value, label]) =>
+          `<label class="check"><input type="checkbox" name="roles" value="${value}">${label}</label>`).join("")}
+      </div></fieldset>`) +
       input("Ngày bắt đầu", "start", d.start || state.today, { type: "date", required: true }) +
       input("Ngày kết thúc", "end", d.end, { type: "date" }, "Phân công kết thúc ngay khi sang ngày này.") + note,
     review: () => {
@@ -753,6 +757,11 @@ function recordForm(args) {
         if (key in data && !data[key]) data[key] = null;
       }
       if (kind === "review" && data.type === "project") data.person_id = null;
+      if (kind === "assignment" && !row) {
+        if (!state.multi_role_assignments) throw new Error(restartMessage);
+        data.roles = form.getAll("roles");
+        if (!data.roles.length) throw new Error("Hãy chọn ít nhất một vai trò.");
+      }
       const result = await api("save", { revision, kind, id: row?.id, data });
       return { message: result.event ? "Đã lưu thay đổi." : "Nội dung đã được lưu.", refresh: true,
         go: !row && kind === "project" ? `#/projects/${result.record.id}` : undefined };

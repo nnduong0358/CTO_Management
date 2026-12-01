@@ -71,6 +71,25 @@ class WorkspaceTest(unittest.TestCase):
                     if row["data"].get("project_id") == parent["id"] and not row["deleted"]]
         self.assertEqual(len(original), 3)
 
+    def test_saving_multiple_roles_is_atomic_and_can_be_undone_together(self):
+        project, _, person, _ = self.transfer_setup()
+        shared = {"project_id": project["id"], "person_id": person["id"],
+                  "start": "2026-02-01", "end": None, "note": "Cùng một đợt phân công"}
+        original = self.store.view()
+        with self.assertRaisesRegex(d.DomainError, "Dev Backend"):
+            self.save("assignment", **shared, roles=["tester", "backend"])
+        self.assertEqual(self.store.view(), original)
+        with self.assertRaisesRegex(d.DomainError, "ít nhất một vai trò"):
+            self.save("assignment", **shared, roles=[])
+
+        event = self.save("assignment", **shared, roles=["tester", "frontend"])["event"]
+        self.assertEqual([c["after"]["data"] for c in event["changes"]],
+                         [{**shared, "role": role} for role in ["tester", "frontend"]])
+        self.store.undo(event["id"], self.revision)
+        rows = [row for row in self.store.view()["records"] if row["kind"] == "assignment" and not row["deleted"]]
+        self.assertEqual([row["data"]["role"] for row in rows], ["backend"])
+        validate_snapshot(self.store.export())
+
     def test_goals_and_risks_sync_across_levels_with_separate_progress(self):
         parent = self.project("Gốc")
         child = self.project("Con", parent["id"])

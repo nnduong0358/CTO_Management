@@ -182,11 +182,11 @@ def check_records(records):
             key = parents[key]
         checked.update(lineage)
 
-    for periods in assignments.values():
+    for (_, _, role), periods in assignments.items():
         periods.sort(key=lambda data: data["start"])
         for first, second in zip(periods, periods[1:]):
             if first["end"] is None or second["start"] < first["end"]:
-                raise DomainError("Phân công trùng thời gian cho cùng nhân sự, dự án và vai trò.")
+                raise DomainError(f"Phân công trùng thời gian với vai trò {ROLES[role]} của nhân sự này trong dự án.")
 
 
 def label(row):

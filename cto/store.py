@@ -84,6 +84,7 @@ class Store:
         with self.connection() as conn:
             records = list(self._records(conn).values())
             return {"revision": self._revision(conn), "today": d.today(), "schema_version": d.VERSION,
+                    "multi_role_assignments": True,
                     "records": records, "inherited": list(d.inherited_items(records)), "events": self._events(conn)}
 
     @staticmethod
@@ -131,6 +132,13 @@ class Store:
             records = self._records(conn)
             kind, data = payload.get("kind"), payload.get("data")
             identifier = payload.get("id")
+            if kind == "assignment" and identifier is None and isinstance(data, dict) and "roles" in data:
+                roles = data["roles"]
+                if not isinstance(roles, list) or not 1 <= len(roles) <= len(d.ROLES) or "role" in data:
+                    raise d.DomainError("Hãy chọn ít nhất một vai trò hợp lệ.")
+                shared = {key: value for key, value in data.items() if key != "roles"}
+                assignments = [self._row(kind, {**shared, "role": role}) for role in roles]
+                return {**self._apply(conn, records, assignments, "create"), "record": assignments[0]}
             if identifier is None:
                 row = self._row(kind, data)
                 action = "create"
