@@ -291,7 +291,11 @@ function setProjectBranch(toggle, expanded) {
   toggle.setAttribute("aria-expanded", String(expanded));
   toggle.setAttribute("aria-label", label);
   toggle.title = label;
-  document.getElementById(toggle.getAttribute("aria-controls")).hidden = !expanded;
+  const branch = document.getElementById(toggle.getAttribute("aria-controls"));
+  if (branch.hidden === expanded) {
+    branch.hidden = !expanded;
+    branch.classList.toggle("branch-reveal", expanded);
+  }
 }
 
 function syncProjectTreeToggle() {
@@ -422,11 +426,11 @@ function hideProjectPreviewTooltip() {
 function showProjectPreviewTooltip(trigger) {
   if (previewDialog.open || dialog.open || draggedProjectId || trigger === previewTrigger) return;
   const row = byId.get(trigger.dataset.id);
-  if (!row?.data.note) return;
+  if (!row) return;
   hideProjectPreviewTooltip();
   previewTrigger = trigger;
   trigger.setAttribute("aria-describedby", previewTooltip.id);
-  $("p", previewTooltip).textContent = row.data.note;
+  $("p", previewTooltip).textContent = row.data.note || "None";
   previewTooltip.hidden = false;
   const anchor = trigger.getBoundingClientRect();
   const margin = 8;
@@ -823,6 +827,10 @@ function formValue(data, key) {
   return data.get(key)?.toString().trim() || "";
 }
 
+function highlightProject(id) {
+  $(`[data-project-row="${id}"]`, content)?.classList.add("project-updated");
+}
+
 function quickEditProject(id) {
   const project = byId.get(id);
   if (project?.kind !== "project" || project.deleted) return;
@@ -832,11 +840,13 @@ function quickEditProject(id) {
       ${input("Tên dự án", "name", project.data.name, { required: true, maxlength: 180 })}
       ${projectStatusField(project.data)}
       ${textarea("Mục đích", "purpose", project.data.purpose, 4000)}
+      ${textarea("Ghi chú", "note", project.data.note, 10000)}
     </div>`, async (form) => {
       const data = { ...project.data, name: formValue(form, "name"), purpose: formValue(form, "purpose"),
-        status: formValue(form, "status"), progress: Number(form.get("progress") ?? project.data.progress) };
-      await api("save", { revision, id, kind: "project", data });
-      return { message: "Đã lưu thông tin dự án.", refresh: true };
+        note: formValue(form, "note"), status: formValue(form, "status"),
+        progress: Number(form.get("progress") ?? project.data.progress) };
+      const result = await api("save", { revision, id, kind: "project", data });
+      return { message: "Đã lưu thông tin dự án.", refresh: true, highlight: result.event ? id : null };
     });
   toggleProjectProgress(project.data.status);
 }
@@ -848,6 +858,7 @@ async function toggleProjectPin(id) {
   await api("save", { revision: state.revision, id, kind: "project", data: { ...row.data, pinned } });
   await refresh();
   render();
+  highlightProject(id);
   $(`[data-command="pin-project"][data-id="${id}"]`)?.focus({ preventScroll: true });
   toast(pinned ? "Đã ghim dự án." : "Đã bỏ ghim dự án.");
 }
@@ -862,7 +873,7 @@ function confirmProjectMove(id, parentId) {
       const data = { ...project.data, parent_id: parentId };
       await api("save", { revision, id, kind: "project", data });
       collapsedProjects.delete(parentId);
-      return { message: "Đã đổi dự án cha.", refresh: true };
+      return { message: "Đã đổi dự án cha.", refresh: true, highlight: id };
     }, "Xác nhận");
 }
 
@@ -1198,7 +1209,10 @@ dialogForm.addEventListener("submit", async (event) => {
     dialog.close();
     if (result.refresh) await refresh();
     if (result.go && location.hash !== result.go) location.hash = result.go;
-    else render();
+    else {
+      render();
+      if (result.highlight) highlightProject(result.highlight);
+    }
     toast(result.message);
   } catch (error) {
     if (dialog.open) showError($("#dialog-error"), error);

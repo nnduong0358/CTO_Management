@@ -24,7 +24,7 @@ Trên Windows có thể dùng `py -3 app.py`. Mở [CTO Workspace trên máy](ht
 
 Khi thêm nhân sự, nhập họ tên để xem hồ sơ tương tự trong danh bạ. Có thể tìm bằng tên không dấu và mở hồ sơ từ gợi ý. Với hồ sơ tạo nhầm, chọn **Xóa hẳn** trong hồ sơ hoặc ở mốc xóa mềm thuộc mục hoàn tác trong **Lịch sử**, rồi xác nhận. Hồ sơ từng liên kết với phân công, đánh giá hoặc rủi ro cần được giữ để bảo toàn lịch sử. Tệp sao lưu có trước thời điểm xóa có thể còn chứa dữ liệu đã xóa hẳn.
 
-Trong danh sách **Dự án** và phần **Dự án con**, dùng **Sửa** để cập nhật tên, mục đích, trạng thái và tiến độ khi dự án đang thực hiện. Có thể kéo thanh tiến độ hoặc nhập số phần trăm trong các biểu mẫu dự án, mục tiêu và rủi ro. Bấm ngôi sao để ghim hoặc bỏ ghim ở đầu danh sách cùng cha. Bấm biểu tượng tài liệu để xem tổng quan, rê chuột lên biểu tượng để đọc tối đa 20 dòng ghi chú.
+Trong danh sách **Dự án** và phần **Dự án con**, dùng **Sửa** để cập nhật tên, mục đích, ghi chú, trạng thái và tiến độ khi dự án đang thực hiện. Có thể kéo thanh tiến độ hoặc nhập số phần trăm trong các biểu mẫu dự án, mục tiêu và rủi ro. Bấm ngôi sao để ghim hoặc bỏ ghim ở đầu danh sách cùng cha. Bấm biểu tượng tài liệu để xem tổng quan, rê chuột lên biểu tượng để đọc tối đa 20 dòng ghi chú. Tooltip hiện `None` khi ghi chú trống.
 
 Để đổi dự án cha, kéo tên dự án vào tên dự án cha mới rồi xác nhận. Bạn cũng có thể đổi **Dự án cha** trong biểu mẫu **Sửa dự án**. Ghi chú trong hồ sơ hiển thị tối đa 5 dòng. Bấm **Xem thêm** để đọc đầy đủ.
 
