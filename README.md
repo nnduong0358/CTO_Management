@@ -26,7 +26,7 @@ Khi thêm nhân sự, nhập họ tên để xem hồ sơ tương tự trong dan
 
 Trong danh sách **Dự án** và phần **Dự án con**, dùng **Sửa** để cập nhật tên, mục đích, ghi chú, trạng thái và tiến độ khi dự án đang thực hiện. Có thể kéo thanh tiến độ hoặc nhập số phần trăm trong các biểu mẫu dự án, mục tiêu và rủi ro. Bấm ngôi sao để ghim hoặc bỏ ghim ở đầu danh sách cùng cha. Bấm biểu tượng tài liệu để xem tổng quan, rê chuột lên biểu tượng để đọc tối đa 20 dòng ghi chú. Tooltip hiện `None` khi ghi chú trống.
 
-Để đổi dự án cha, kéo tên dự án vào tên dự án cha mới rồi xác nhận. Bạn cũng có thể đổi **Dự án cha** trong biểu mẫu **Sửa dự án**. Ghi chú trong hồ sơ hiển thị tối đa 5 dòng. Bấm **Xem thêm** để đọc đầy đủ.
+Để đổi dự án cha, kéo tên dự án vào tên dự án cha mới rồi xác nhận. Bạn cũng có thể đổi **Dự án cha** trong biểu mẫu **Sửa dự án**. Phần xem nhanh giữ xuống dòng và thụt lề của ghi chú. Ghi chú trong hồ sơ hiển thị tối đa 5 dòng. Bấm **Xem thêm** để đọc đầy đủ. Bấm bên ngoài để đóng hộp thoại.
 
 ## Dữ liệu, nhập và sao lưu
 

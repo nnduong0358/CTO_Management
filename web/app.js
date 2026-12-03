@@ -803,7 +803,8 @@ function input(label, key, value = "", attributes = {}, help = "") {
 }
 
 function textarea(label, key, value, maxlength, required = false) {
-  return `<label class="control wide">${label}<textarea name="${key}" maxlength="${maxlength}"${required ? " required" : ""}>${esc(value)}</textarea></label>`;
+  return `<label class="control wide">${label}<textarea name="${key}" maxlength="${maxlength}"${required ? " required" : ""}>
+${esc(value)}</textarea></label>`;
 }
 
 function select(label, key, data, value, placeholder, required = false) {
@@ -843,7 +844,7 @@ function quickEditProject(id) {
       ${textarea("Ghi chú", "note", project.data.note, 10000)}
     </div>`, async (form) => {
       const data = { ...project.data, name: formValue(form, "name"), purpose: formValue(form, "purpose"),
-        note: formValue(form, "note"), status: formValue(form, "status"),
+        note: form.get("note"), status: formValue(form, "status"),
         progress: Number(form.get("progress") ?? project.data.progress) };
       const result = await api("save", { revision, id, kind: "project", data });
       return { message: "Đã lưu thông tin dự án.", refresh: true, highlight: result.event ? id : null };
@@ -978,6 +979,7 @@ function recordForm(args) {
   openDialog(`${row ? "Sửa" : "Thêm"} ${labels[kind].toLocaleLowerCase("vi")}`,
     `<div class="form-grid">${fields[kind]()}</div>`, async (form) => {
       const data = Object.fromEntries([...form.keys()].map((key) => [key, formValue(form, key)]));
+      if (kind === "project") data.note = form.get("note");
       for (const key of ["progress", "likelihood", "impact", "score"]) {
         if (key in data) data[key] = Number(data[key]);
       }
@@ -1176,6 +1178,24 @@ document.addEventListener("click", async (event) => {
     target.disabled = false;
   }
 });
+
+function isDialogBackdrop(event, modal) {
+  if (event.target !== modal) return false;
+  const { left, right, top, bottom } = modal.getBoundingClientRect();
+  return event.clientX < left || event.clientX >= right || event.clientY < top || event.clientY >= bottom;
+}
+
+for (const modal of [dialog, previewDialog]) {
+  let pressedBackdrop = false;
+  modal.addEventListener("pointerdown", (event) => {
+    pressedBackdrop = isDialogBackdrop(event, modal);
+  });
+  modal.addEventListener("click", (event) => {
+    const dismiss = pressedBackdrop && isDialogBackdrop(event, modal);
+    pressedBackdrop = false;
+    if (dismiss && (modal !== dialog || !$("#dialog-submit").disabled)) modal.close();
+  });
+}
 
 dialog.addEventListener("cancel", (event) => {
   if ($("#dialog-submit").disabled) event.preventDefault();

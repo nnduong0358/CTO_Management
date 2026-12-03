@@ -48,13 +48,14 @@ def is_id(value):
         return False
 
 
-def string(label, limit=200, required=False):
+def string(label, limit=200, required=False, *, preserve_format=False):
     def check(value):
         if not isinstance(value, str) or len(value) > limit or (required and not value.strip()):
             raise DomainError(f"{label} cần {'có 1–' if required else 'không quá '}{limit} ký tự.")
         if "\x00" in value or any(0xD800 <= ord(char) <= 0xDFFF for char in value):
             raise DomainError(f"{label} chứa ký tự không hợp lệ.")
-        return value.strip()
+        stripped = value.strip()
+        return value if preserve_format and stripped else stripped
     return check
 
 
@@ -124,7 +125,7 @@ NOTE = string("Ghi chú", 10000)
 PROGRESS = integer("Tiến độ", 0, 100)
 FIELDS = {
     "project": {"name": TITLE, "purpose": string("Mục đích", 4000),
-                "note": NOTE, "status": choice("Trạng thái", PROJECT_STATES),
+                "note": string("Ghi chú", 10000, preserve_format=True), "status": choice("Trạng thái", PROJECT_STATES),
                 "parent_id": reference("Dự án cha"), "progress": PROGRESS, "gitlab_url": gitlab_url, "pinned": pinned},
     "person": {"name": TITLE, "email": string("Email", 254), "note": NOTE},
     "assignment": {"project_id": reference("Dự án", True), "person_id": reference("Nhân sự", True),

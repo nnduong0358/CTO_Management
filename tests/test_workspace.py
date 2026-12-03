@@ -237,6 +237,16 @@ class WorkspaceTest(unittest.TestCase):
         records, _ = validate_snapshot(self.store.export())
         self.assertEqual(records[project["id"]]["data"]["gitlab_url"], url)
 
+    def test_project_notes_preserve_line_breaks_and_indentation(self):
+        project = self.project("Ghi chú có định dạng")
+        note = "\n  Việc cần làm\n\n    - Mục con\n"
+        saved = self.save("project", project["id"], **{**project["data"], "note": note})["record"]
+        self.assertEqual(saved["data"]["note"], note)
+        records, _ = validate_snapshot(self.store.export())
+        self.assertEqual(records[project["id"]]["data"]["note"], note)
+        cleared = self.save("project", project["id"], **{**saved["data"], "note": " \n "})
+        self.assertEqual(cleared["record"]["data"]["note"], "")
+
     def test_temporary_transfer_and_restore_as_group(self):
         source, target, person, assigned = self.transfer_setup("2026-05-01")
         event = self.store.transfer({"revision": self.revision, "id": assigned["id"], "mode": "temporary",

@@ -231,7 +231,7 @@ dialog::backdrop { background: #131d36a0; }
 #project-preview { width: min(960px, calc(100vw - 24px)); }
 #project-preview-title { overflow-wrap: anywhere; min-width: 0; }
 .project-preview-tooltip { position: fixed; pointer-events: none; z-index: 9; width: min(25rem, calc(100vw - 16px)); max-height: calc(100vh - 16px); overflow: hidden; padding: 10px 12px; border-radius: 8px; background: #23344e; box-shadow: 0 4px 16px #1b2a4240; color: white; font-size: .88rem; }
-.project-preview-tooltip p { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 20; overflow: hidden; }
+.project-preview-tooltip p { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 20; white-space: break-spaces; overflow: hidden; }
 .dialog-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 15px 18px; border-bottom: 1px solid var(--line); }
 .dialog-fields { padding: 17px 18px; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; padding: 13px 18px; border-top: 1px solid var(--line); }
