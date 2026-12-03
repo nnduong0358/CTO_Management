@@ -34,7 +34,7 @@ class Store:
                         conn.execute(statement)
                 conn.execute("INSERT INTO metadata VALUES ('revision', ?)", (d.new_id(),))
                 conn.execute(f"PRAGMA user_version = {d.VERSION}")
-            elif version in (1, 2):
+            elif version in (1, 2, 3):
                 records, events = validate_snapshot({**self._export(conn), "schema_version": version})
                 for row in records.values():
                     self._write_record(conn, row)
@@ -141,7 +141,7 @@ class Store:
                 return {**self._apply(conn, records, assignments, "create"), "record": assignments[0]}
             if identifier is None:
                 if kind == "project" and isinstance(data, dict):
-                    data = {"gitlab_url": "", **data}
+                    data = {"gitlab_url": "", "pinned": False, **data}
                 row = self._row(kind, data)
                 action = "create"
             else:
@@ -149,7 +149,7 @@ class Store:
                 if current["kind"] != kind:
                     raise d.DomainError("Loại bản ghi không hợp lệ.")
                 if kind == "project" and isinstance(data, dict):
-                    data = {"gitlab_url": current["data"]["gitlab_url"], **data}
+                    data = {key: current["data"][key] for key in ("gitlab_url", "pinned")} | data
                 row = {**current, "data": d.normalize(kind, data)}
                 action = "update"
                 if kind == "project" and current["data"]["status"] != row["data"]["status"]:
@@ -357,6 +357,8 @@ def _row_shape(row, version):
         row = {**row, "data": {**row["data"], "progress": progress}}
     if version < 3 and row["kind"] == "project" and "gitlab_url" not in row["data"]:
         row = {**row, "data": {**row["data"], "gitlab_url": ""}}
+    if version < 4 and row["kind"] == "project" and "pinned" not in row["data"]:
+        row = {**row, "data": {**row["data"], "pinned": False}}
     if d.normalize(row["kind"], row["data"]) != row["data"]:
         raise d.DomainError("Bản ghi trong bản sao lưu không hợp lệ.")
     return row
@@ -364,7 +366,7 @@ def _row_shape(row, version):
 
 def validate_snapshot(snapshot):
     if (not isinstance(snapshot, dict) or snapshot.get("format") != d.FORMAT
-            or type(snapshot.get("schema_version")) is not int or snapshot["schema_version"] not in (1, 2, d.VERSION)):
+            or type(snapshot.get("schema_version")) is not int or not 1 <= snapshot["schema_version"] <= d.VERSION):
         raise d.DomainError("Tệp không đúng định dạng CTO Workspace hoặc phiên bản chưa được hỗ trợ.")
     if (not _timestamp(snapshot.get("exported_at"))
             or not isinstance(snapshot.get("records"), list) or not isinstance(snapshot.get("events"), list)):

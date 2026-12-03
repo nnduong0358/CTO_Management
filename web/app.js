@@ -4,6 +4,8 @@ const $ = (selector, root = document) => root.querySelector(selector);
 const content = $("#content");
 const dialog = $("#dialog");
 const dialogForm = $("#dialog-form");
+const previewDialog = $("#project-preview");
+const previewTooltip = $("#project-preview-tooltip");
 const labels = {
   project: "Dự án", person: "Nhân sự", goal: "Mục tiêu", assignment: "Phân công",
   risk: "Rủi ro", review: "Đánh giá", milestone: "Cột mốc", inherited_progress: "Tiến độ kế thừa",
@@ -19,7 +21,7 @@ const fieldNames = {
   parent_id: "Dự án cha", project_id: "Dự án", person_id: "Nhân sự", owner_id: "Phụ trách",
   role: "Vai trò", start: "Bắt đầu", end: "Kết thúc", progress: "Tiến độ", due: "Hạn",
   type: "Loại", date: "Ngày", score: "Điểm", likelihood: "Khả năng", impact: "Ảnh hưởng",
-  mitigation: "Phương án xử lý", email: "Email", source_id: "Mục gốc", gitlab_url: "Link GitLab",
+  mitigation: "Phương án xử lý", email: "Email", source_id: "Mục gốc", gitlab_url: "Link GitLab", pinned: "Ghim dự án",
 };
 const titles = { home: "Tổng quan", projects: "Dự án", people: "Nhân sự", history: "Lịch sử",
   reports: "Báo cáo Excel", backup: "Sao lưu & dữ liệu" };
@@ -39,7 +41,8 @@ let backupSettings;
 let backupLoading = false;
 let draggedProjectId = null;
 let projectDropTarget = null;
-const projectNoteObserver = new ResizeObserver(syncProjectNote);
+const projectNoteObserver = new ResizeObserver((entries) => entries.forEach(({ target }) => syncProjectNote(target)));
+let previewTrigger = null;
 
 function esc(value) {
   return String(value ?? "").replace(/[&<>"']/g, (char) => ({
@@ -97,7 +100,7 @@ async function api(path, data, download = false) {
 
 async function refresh() {
   const snapshot = await api("state");
-  if (snapshot.schema_version !== 3) throw new Error(restartMessage);
+  if (snapshot.schema_version !== 4) throw new Error(restartMessage);
   state = snapshot;
   byId = new Map(state.records.map((row) => [row.id, row]));
   grouped = Object.fromEntries(Object.keys(labels).map((kind) => [kind, []]));
@@ -149,9 +152,21 @@ function branchLabel(project, expanded) {
   return `${expanded ? "Thu gọn" : "Mở rộng"} dự án con của ${project}`;
 }
 
-function tree(rows, { root = null, match = () => true, maxDepth = Infinity, manage = false } = {}) {
+function projectControls(row, manage) {
+  return `<div class="tree-actions">
+    <button type="button" class="project-action document-action" data-command="preview-project" data-id="${row.id}"
+      aria-label="Xem nhanh ${esc(row.data.name)}"><span class="nav-symbol report" aria-hidden="true"></span></button>
+    ${manage ? `<button type="button" class="project-action star-action" data-command="pin-project" data-id="${row.id}"
+      aria-label="Ghim ${esc(row.data.name)}" aria-pressed="${row.data.pinned}" title="${row.data.pinned ? "Bỏ ghim" : "Ghim dự án"}"
+      ><span aria-hidden="true">${row.data.pinned ? "★" : "☆"}</span></button>
+    <button type="button" class="button secondary compact tree-quick-edit" data-command="quick-edit-project"
+      data-id="${row.id}" aria-label="Sửa ${esc(row.data.name)}">Sửa</button>` : ""}
+    </div>`;
+}
+
+function tree(rows, { root = null, match = () => true, maxDepth = Infinity, manage = false, readOnly = false } = {}) {
   const children = new Map();
-  for (const row of sorted(rows)) {
+  for (const row of sorted(rows).sort((a, b) => Number(b.data.pinned) - Number(a.data.pinned))) {
     const key = row.data.parent_id;
     if (!children.has(key)) children.set(key, []);
     children.get(key).push(row);
@@ -178,7 +193,7 @@ function tree(rows, { root = null, match = () => true, maxDepth = Infinity, mana
       const count = children.get(row.id)?.length || 0;
       const drag = manage ? ` draggable="true" data-project-drag="${row.id}"` : "";
       return `<li>
-      <div class="tree-row${manage ? " tree-row-managed" : ""}${glance.get(row.id).progress === 100 ? " completed" : ""}"
+      <div class="tree-row${readOnly ? "" : " tree-row-actions"}${glance.get(row.id).progress === 100 ? " completed" : ""}"
         ${manage ? `data-project-row="${row.id}"` : ""}>
         <div class="tree-info">${toggle || '<span class="nav-symbol folder" aria-hidden="true"></span>'}<div>
           <div class="project-title"><a class="link-strong" href="#/projects/${row.id}"${drag}>${esc(row.data.name)}</a>
@@ -186,8 +201,7 @@ function tree(rows, { root = null, match = () => true, maxDepth = Infinity, mana
           ${(manage || depth === 0) && row.data.purpose ? `<span class="tree-subtitle">${esc(row.data.purpose)}</span>` : ""}
         </div></div>
         <div>${statusBadge(row.data.status)}</div><div>${progress(glance.get(row.id).progress)}</div>
-        ${manage ? `<button type="button" class="button secondary compact tree-quick-edit" data-command="quick-edit-project"
-          data-id="${row.id}" aria-label="Sửa nhanh ${esc(row.data.name)}">Sửa nhanh</button>` : ""}
+        ${readOnly ? "" : projectControls(row, manage)}
       </div>${subtree}</li>`;
     }).join("")}</ul>`;
   };
@@ -350,20 +364,21 @@ function detailProject(row, tab) {
     `<nav class="tabs" aria-label="Nội dung dự án">${tabBar}</nav>` + bodies[selected]();
 }
 
-function projectOverview(row) {
+function projectOverview(row, readOnly = false) {
   const id = row.id;
+  const noteId = readOnly ? "preview-project-note" : "project-note";
   const metrics = glance.get(id);
   const review = dateSorted(relevant(id, "review").filter((item) => item.data.type === "project"))[0];
   const childCount = grouped.project.filter((project) => project.data.parent_id === id).length;
   return `<div class="dual"><div>
     ${panel("Hồ sơ dự án", section(`<div class="summary-block"><h3>Mục đích</h3><p class="record-text">${text(row.data.purpose)}</p></div>
       <div class="summary-block"><h3>Ghi chú</h3>
-        <p id="project-note" class="record-text muted project-note">${text(row.data.note)}</p>
-        <button type="button" class="button secondary compact project-note-toggle" id="toggle-project-note"
-          aria-controls="project-note" aria-expanded="false" hidden>Xem thêm</button>
+        <p id="${noteId}" class="record-text muted project-note">${text(row.data.note)}</p>
+        <button type="button" class="button secondary compact project-note-toggle" data-note-toggle
+          aria-controls="${noteId}" aria-expanded="false" hidden>Xem thêm</button>
       </div>`), statusBadge(row.data.status))}
-    ${panel("Dự án con", childCount ? tree(grouped.project, { root: id }) : empty("Chưa có dự án con"),
-      button("+ Dự án con", "edit", { kind: "project", project: id }), countLabel(childCount))}
+    ${panel("Dự án con", childCount ? tree(grouped.project, { root: id, manage: !readOnly, readOnly }) : empty("Chưa có dự án con"),
+      readOnly ? "" : button("+ Dự án con", "edit", { kind: "project", project: id }), countLabel(childCount))}
   </div><div>
     ${panel("Theo dõi dự án", section(`${metrics.progress === null ? "" : `<div class="summary-block"><h3>Tiến độ dự án</h3>${progress(metrics.progress)}</div>`}
       <div class="summary-block"><a href="#/projects/${id}/team">Nhân sự đang phân công</a><p>${metrics.personCount}</p></div>
@@ -372,11 +387,56 @@ function projectOverview(row) {
   </div></div>`;
 }
 
-function syncProjectNote() {
-  const note = $("#project-note");
-  const toggle = $("#toggle-project-note");
-  if (!note || !toggle || toggle.getAttribute("aria-expanded") === "true") return;
+function syncProjectNote(note) {
+  const toggle = note.nextElementSibling;
+  if (toggle.getAttribute("aria-expanded") === "true") return;
   toggle.hidden = note.scrollHeight <= note.clientHeight + 1;
+}
+
+function observeProjectNote(id) {
+  const note = document.getElementById(id);
+  if (!note) return;
+  syncProjectNote(note);
+  projectNoteObserver.observe(note);
+}
+
+function showProjectPreview(id) {
+  const row = byId.get(id);
+  if (row?.kind !== "project" || row.deleted) return;
+  hideProjectPreviewTooltip();
+  const title = $("#project-preview-link");
+  title.href = `#/projects/${id}`;
+  title.textContent = row.data.name;
+  $("#project-preview-body").innerHTML = projectOverview(row, true);
+  previewDialog.scrollTop = 0;
+  previewDialog.showModal();
+  observeProjectNote("preview-project-note");
+}
+
+function hideProjectPreviewTooltip() {
+  previewTrigger?.removeAttribute("aria-describedby");
+  previewTrigger = null;
+  previewTooltip.hidden = true;
+}
+
+function showProjectPreviewTooltip(trigger) {
+  if (previewDialog.open || dialog.open || draggedProjectId || trigger === previewTrigger) return;
+  const row = byId.get(trigger.dataset.id);
+  if (!row?.data.note) return;
+  hideProjectPreviewTooltip();
+  previewTrigger = trigger;
+  trigger.setAttribute("aria-describedby", previewTooltip.id);
+  $("p", previewTooltip).textContent = row.data.note;
+  previewTooltip.hidden = false;
+  const anchor = trigger.getBoundingClientRect();
+  const margin = 8;
+  const left = Math.max(margin, Math.min(anchor.left, document.documentElement.clientWidth - previewTooltip.offsetWidth - margin));
+  const maxTop = window.innerHeight - previewTooltip.offsetHeight - margin;
+  const below = anchor.bottom + margin;
+  const above = anchor.top - previewTooltip.offsetHeight - margin;
+  const top = Math.max(margin, Math.min(below <= maxTop ? below : above, maxTop));
+  previewTooltip.style.left = `${left}px`;
+  previewTooltip.style.top = `${top}px`;
 }
 
 function inheritedFrom(row, tab) {
@@ -535,6 +595,7 @@ function displayValue(key, row) {
   if (key === "role") return roles[value];
   if (key === "status") return (row.kind === "project" ? states : riskStates)[value];
   if (key === "type") return (row.kind === "goal" ? goalTypes : reviewTypes)[value];
+  if (key === "pinned") return value ? "Đã ghim" : "Chưa ghim";
   if (["date", "due", "start", "end"].includes(key)) return dateLabel(value);
   return key === "progress" ? `${value}%` : value;
 }
@@ -714,14 +775,11 @@ function render() {
     backup: backupPage,
   };
   clearProjectDrag();
+  hideProjectPreviewTooltip();
   projectNoteObserver.disconnect();
   content.innerHTML = Object.hasOwn(pages, active) ? pages[active]() : detailMissing();
   syncProjectTreeToggle();
-  const note = $("#project-note");
-  if (note) {
-    syncProjectNote();
-    projectNoteObserver.observe(note);
-  }
+  observeProjectNote("project-note");
 }
 
 function toast(message, failure = false) {
@@ -772,12 +830,26 @@ function quickEditProject(id) {
   openDialog("Sửa nhanh dự án",
     `<div class="form-stack">
       ${input("Tên dự án", "name", project.data.name, { required: true, maxlength: 180 })}
+      ${projectStatusField(project.data)}
       ${textarea("Mục đích", "purpose", project.data.purpose, 4000)}
     </div>`, async (form) => {
-      const data = { ...project.data, name: formValue(form, "name"), purpose: formValue(form, "purpose") };
+      const data = { ...project.data, name: formValue(form, "name"), purpose: formValue(form, "purpose"),
+        status: formValue(form, "status"), progress: Number(form.get("progress") ?? project.data.progress) };
       await api("save", { revision, id, kind: "project", data });
       return { message: "Đã lưu thông tin dự án.", refresh: true };
     });
+  toggleProjectProgress(project.data.status);
+}
+
+async function toggleProjectPin(id) {
+  const row = byId.get(id);
+  if (row?.kind !== "project" || row.deleted) return;
+  const pinned = !row.data.pinned;
+  await api("save", { revision: state.revision, id, kind: "project", data: { ...row.data, pinned } });
+  await refresh();
+  render();
+  $(`[data-command="pin-project"][data-id="${id}"]`)?.focus({ preventScroll: true });
+  toast(pinned ? "Đã ghim dự án." : "Đã bỏ ghim dự án.");
 }
 
 function confirmProjectMove(id, parentId) {
@@ -795,7 +867,17 @@ function confirmProjectMove(id, parentId) {
 }
 
 function progressInput(value) {
-  return input("Tiến độ (%)", "progress", value ?? 0, { type: "number", min: 0, max: 100, required: true });
+  return `<div class="control">
+    <label for="progress-range">Tiến độ (%)</label>
+    <div class="progress-inputs">
+      <input id="progress-range" type="range" min="0" max="100" step="1" value="${esc(value ?? 0)}">
+      <input aria-label="Giá trị tiến độ (%)" type="number" name="progress" min="0" max="100" step="1" value="${esc(value ?? 0)}" required>
+    </div></div>`;
+}
+
+function projectStatusField(data) {
+  return select("Trạng thái", "status", states, data.status || "planned") +
+    `<div id="project-progress">${progressInput(data.progress)}</div>`;
 }
 
 function searchableName(value) {
@@ -836,10 +918,9 @@ function recordForm(args) {
   const nameInput = (title) => input(title, "name", d.name, { required: true, maxlength: 180 });
   const note = textarea("Ghi chú", "note", d.note, 10000);
   const fields = {
-    project: () => nameInput("Tên dự án") + select("Trạng thái", "status", states, d.status || "planned") +
+    project: () => nameInput("Tên dự án") + projectStatusField(d) +
       select("Dự án cha", "parent_id", projectOptions((item) => !row || !lineage(item.id).some((item) => item.id === row.id)),
         row ? d.parent_id : args.project, "Dự án cấp cao nhất") +
-      `<div id="project-progress">${progressInput(d.progress)}</div>` +
       input("Link GitLab", "gitlab_url", d.gitlab_url, { type: "url", maxlength: 2048, placeholder: "https://gitlab.example.com/nhom/du-an" }) +
       textarea("Mục đích", "purpose", d.purpose, 4000) + note,
     person: () => nameInput("Họ và tên") +
@@ -893,6 +974,7 @@ function recordForm(args) {
         if (key in data && !data[key]) data[key] = null;
       }
       if (kind === "review" && data.type === "project") data.person_id = null;
+      if (kind === "project") data.progress ??= d.progress ?? 0;
       if (kind === "assignment" && !row) {
         if (!state.multi_role_assignments) throw new Error(restartMessage);
         data.roles = form.getAll("roles");
@@ -908,7 +990,7 @@ function recordForm(args) {
 function toggleProjectProgress(status) {
   const field = $("#project-progress");
   field.hidden = status !== "active";
-  $("input", field).required = !field.hidden;
+  for (const input of field.querySelectorAll("input")) input.disabled = field.hidden;
 }
 
 function editInherited(id) {
@@ -1029,6 +1111,8 @@ const commands = {
   cancel: () => dialog.close(),
   edit: recordForm,
   "quick-edit-project": ({ id }) => quickEditProject(id),
+  "pin-project": ({ id }) => toggleProjectPin(id),
+  "preview-project": ({ id }) => showProjectPreview(id),
   "record-action": ({ id, action }) => confirmRecord(id, action),
   "purge-person": ({ id }) => confirmPurge(id, "person"),
   "purge-project": ({ id }) => confirmPurge(id, "project"),
@@ -1060,6 +1144,16 @@ const commands = {
 };
 
 document.addEventListener("click", async (event) => {
+  const noteToggle = event.target.closest("[data-note-toggle]");
+  if (noteToggle) {
+    const expanded = noteToggle.getAttribute("aria-expanded") === "true";
+    const note = document.getElementById(noteToggle.getAttribute("aria-controls"));
+    noteToggle.setAttribute("aria-expanded", String(!expanded));
+    note.classList.toggle("is-expanded", !expanded);
+    noteToggle.textContent = expanded ? "Xem thêm" : "Thu gọn";
+    syncProjectNote(note);
+    return;
+  }
   const target = event.target.closest("button[data-command]");
   if (!target || !Object.hasOwn(commands, target.dataset.command)) return;
   target.disabled = true;
@@ -1077,7 +1171,13 @@ dialog.addEventListener("cancel", (event) => {
 });
 
 dialogForm.addEventListener("input", (event) => {
-  if (event.target.name === "name") showPersonMatches(event.target.value);
+  const field = event.target;
+  if (field.name === "name") showPersonMatches(field.value);
+  if (field.id === "progress-range") {
+    $("input[name=progress]", dialogForm).value = field.value;
+  } else if (field.name === "progress" && Number.isFinite(field.valueAsNumber)) {
+    $("#progress-range", dialogForm).value = field.value;
+  }
 });
 
 dialogForm.addEventListener("click", (event) => {
@@ -1090,8 +1190,8 @@ dialogForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   const submit = $("#dialog-submit");
   const form = new FormData(dialogForm);
-  const controls = [...dialogForm.elements];
-  controls.forEach((field) => { field.disabled = true; });
+  const enabled = [...dialogForm.elements].filter((field) => !field.disabled);
+  enabled.forEach((field) => { field.disabled = true; });
   $("#dialog-error").hidden = true;
   try {
     const result = await dialogAction(form);
@@ -1104,7 +1204,7 @@ dialogForm.addEventListener("submit", async (event) => {
     if (dialog.open) showError($("#dialog-error"), error);
     else toast(error.message, true);
   } finally {
-    controls.forEach((field) => { field.disabled = false; });
+    enabled.forEach((field) => { field.disabled = false; });
     submit.disabled = false;
   }
 });
@@ -1116,15 +1216,6 @@ content.addEventListener("input", (event) => {
 });
 
 content.addEventListener("click", (event) => {
-  const noteToggle = event.target.closest("#toggle-project-note");
-  if (noteToggle) {
-    const expanded = noteToggle.getAttribute("aria-expanded") === "true";
-    noteToggle.setAttribute("aria-expanded", String(!expanded));
-    $("#project-note").classList.toggle("is-expanded", !expanded);
-    noteToggle.textContent = expanded ? "Xem thêm" : "Thu gọn";
-    syncProjectNote();
-    return;
-  }
   const toggle = event.target.closest("[data-project-branch], #toggle-all-projects");
   if (!toggle) return;
   if (toggle.id === "toggle-all-projects") {
@@ -1135,6 +1226,34 @@ content.addEventListener("click", (event) => {
     setProjectBranch(toggle, toggle.getAttribute("aria-expanded") !== "true");
   }
   syncProjectTreeToggle();
+});
+
+content.addEventListener("pointerover", (event) => {
+  const trigger = event.target.closest(".document-action");
+  if (trigger && event.pointerType !== "touch") showProjectPreviewTooltip(trigger);
+});
+
+content.addEventListener("pointerout", (event) => {
+  if (previewTrigger && !previewTrigger.contains(event.relatedTarget)) hideProjectPreviewTooltip();
+});
+
+content.addEventListener("focusin", (event) => {
+  if (event.target.matches(".document-action")) showProjectPreviewTooltip(event.target);
+});
+
+content.addEventListener("focusout", (event) => {
+  if (event.target === previewTrigger) hideProjectPreviewTooltip();
+});
+
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") hideProjectPreviewTooltip();
+});
+window.addEventListener("scroll", hideProjectPreviewTooltip, { capture: true, passive: true });
+window.addEventListener("resize", hideProjectPreviewTooltip);
+
+previewDialog.addEventListener("close", () => {
+  const note = $("#preview-project-note");
+  if (note) projectNoteObserver.unobserve(note);
 });
 
 content.addEventListener("dragstart", (event) => {
@@ -1230,6 +1349,7 @@ content.addEventListener("submit", async (event) => {
 });
 
 function route() {
+  if (previewDialog.open) previewDialog.close();
   render();
   if (location.hash === "#/backup") loadBackup();
 }

@@ -145,10 +145,12 @@ class WorkspaceTest(unittest.TestCase):
         for row in snapshot["records"]:
             row["data"].pop("progress")
             row["data"].pop("gitlab_url", None)
+            row["data"].pop("pinned", None)
         for event in snapshot["events"]:
             for change in event["changes"]:
                 change["after"]["data"].pop("progress")
                 change["after"]["data"].pop("gitlab_url", None)
+                change["after"]["data"].pop("pinned", None)
         records, events = validate_snapshot(snapshot)
         self.assertEqual(records[project["id"]]["data"]["progress"], 0)
         self.assertEqual(records[project["id"]]["data"]["gitlab_url"], "")
@@ -170,11 +172,13 @@ class WorkspaceTest(unittest.TestCase):
         snapshot = self.store.export()
         snapshot["schema_version"] = 2
         snapshot["records"][0]["data"].pop("gitlab_url")
+        snapshot["records"][0]["data"].pop("pinned")
         for event in snapshot["events"]:
             for change in event["changes"]:
                 for row in (change["before"], change["after"]):
                     if row:
                         row["data"].pop("gitlab_url")
+                        row["data"].pop("pinned")
 
         self.store.replace(snapshot, self.revision, lambda before: "backup.json")
         imported = self.store.view()["records"][0]
@@ -189,6 +193,29 @@ class WorkspaceTest(unittest.TestCase):
         self.assertEqual(self.store.view()["records"][0], imported)
         self.store.undo(renamed["event"]["id"], self.revision)
         self.assertEqual(self.store.view()["records"][0], project)
+
+    def test_pin_migrates_from_v3_and_survives_save_and_undo(self):
+        project = self.project("Ghim ở cấp cha")
+        snapshot = self.store.export()
+        snapshot["schema_version"] = 3
+        snapshot["records"][0]["data"].pop("pinned")
+        snapshot["events"][0]["changes"][0]["after"]["data"].pop("pinned")
+        with self.store.connection(write=True) as conn:
+            self.store._write_record(conn, snapshot["records"][0])
+            event = snapshot["events"][0]
+            conn.execute("UPDATE events SET payload=? WHERE id=?", (json.dumps(event), event["id"]))
+            conn.execute("PRAGMA user_version=3")
+        self.store = Store(self.store.filename)
+        self.assertEqual(self.store.view()["records"], [project])
+        self.assertFalse(validate_snapshot(snapshot)[0][project["id"]]["data"]["pinned"])
+
+        data = {**project["data"], "pinned": True}
+        pin = self.save("project", project["id"], **data)
+        self.assertTrue(validate_snapshot(self.store.export())[0][project["id"]]["data"]["pinned"])
+        self.store.undo(pin["event"]["id"], self.revision)
+        self.assertEqual(self.store.view()["records"], [project])
+        with self.assertRaisesRegex(d.DomainError, "ghim dự án"):
+            self.save("project", project["id"], **{**data, "pinned": "true"})
 
     def test_project_gitlab_url_is_optional_and_validated(self):
         project = self.project("Nền tảng")

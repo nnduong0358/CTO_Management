@@ -5,7 +5,7 @@ from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 FORMAT = "cto-workspace"
-VERSION = 3
+VERSION = 4
 
 ROLES = {
     "backend": "Dev Backend", "frontend": "Dev Frontend", "tester": "Tester",
@@ -113,13 +113,19 @@ def gitlab_url(value):
     raise DomainError("Link GitLab cần là địa chỉ HTTP hoặc HTTPS hợp lệ, không kèm thông tin đăng nhập.")
 
 
+def pinned(value):
+    if type(value) is not bool:
+        raise DomainError("Trạng thái ghim dự án không hợp lệ.")
+    return value
+
+
 TITLE = string("Tên", 180, True)
 NOTE = string("Ghi chú", 10000)
 PROGRESS = integer("Tiến độ", 0, 100)
 FIELDS = {
     "project": {"name": TITLE, "purpose": string("Mục đích", 4000),
                 "note": NOTE, "status": choice("Trạng thái", PROJECT_STATES),
-                "parent_id": reference("Dự án cha"), "progress": PROGRESS, "gitlab_url": gitlab_url},
+                "parent_id": reference("Dự án cha"), "progress": PROGRESS, "gitlab_url": gitlab_url, "pinned": pinned},
     "person": {"name": TITLE, "email": string("Email", 254), "note": NOTE},
     "assignment": {"project_id": reference("Dự án", True), "person_id": reference("Nhân sự", True),
                    "role": choice("Vai trò", ROLES), "start": day("Ngày bắt đầu", True),

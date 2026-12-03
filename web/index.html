@@ -49,6 +49,16 @@
       </div>
     </form>
   </dialog>
+  <dialog id="project-preview" aria-labelledby="project-preview-title">
+    <div class="dialog-head">
+      <h2 id="project-preview-title"><a id="project-preview-link"></a></h2>
+      <form method="dialog">
+        <button class="icon-button" aria-label="Đóng xem nhanh" autofocus>×</button>
+      </form>
+    </div>
+    <div id="project-preview-body" class="dialog-fields"></div>
+  </dialog>
+  <div id="project-preview-tooltip" class="project-preview-tooltip" role="tooltip" hidden><p class="record-text"></p></div>
   <div id="toast" class="toast" role="status" hidden></div>
 </body>
 </html>

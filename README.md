@@ -24,7 +24,9 @@ Trên Windows có thể dùng `py -3 app.py`. Mở [CTO Workspace trên máy](ht
 
 Khi thêm nhân sự, nhập họ tên để xem hồ sơ tương tự trong danh bạ. Có thể tìm bằng tên không dấu và mở hồ sơ từ gợi ý. Với hồ sơ tạo nhầm, chọn **Xóa hẳn** trong hồ sơ hoặc ở mốc xóa mềm thuộc mục hoàn tác trong **Lịch sử**, rồi xác nhận. Hồ sơ từng liên kết với phân công, đánh giá hoặc rủi ro cần được giữ để bảo toàn lịch sử. Tệp sao lưu có trước thời điểm xóa có thể còn chứa dữ liệu đã xóa hẳn.
 
-Trong danh sách **Dự án**, dùng **Sửa nhanh** để cập nhật tên và mục đích. Để đổi dự án cha, kéo tên dự án vào tên dự án cha mới rồi xác nhận. Bạn cũng có thể đổi **Dự án cha** trong biểu mẫu **Sửa dự án**. Ghi chú trong hồ sơ hiển thị tối đa 5 dòng. Bấm **Xem thêm** để đọc đầy đủ.
+Trong danh sách **Dự án** và phần **Dự án con**, dùng **Sửa** để cập nhật tên, mục đích, trạng thái và tiến độ khi dự án đang thực hiện. Có thể kéo thanh tiến độ hoặc nhập số phần trăm trong các biểu mẫu dự án, mục tiêu và rủi ro. Bấm ngôi sao để ghim hoặc bỏ ghim ở đầu danh sách cùng cha. Bấm biểu tượng tài liệu để xem tổng quan, rê chuột lên biểu tượng để đọc tối đa 20 dòng ghi chú.
+
+Để đổi dự án cha, kéo tên dự án vào tên dự án cha mới rồi xác nhận. Bạn cũng có thể đổi **Dự án cha** trong biểu mẫu **Sửa dự án**. Ghi chú trong hồ sơ hiển thị tối đa 5 dòng. Bấm **Xem thêm** để đọc đầy đủ.
 
 ## Dữ liệu, nhập và sao lưu
 
@@ -46,8 +48,8 @@ Dùng `--data-dir /duong/dan` để chọn vị trí khác. Màn hình **Sao lư
 ## Quy chuẩn phiên bản dữ liệu
 
 - SQLite dùng `PRAGMA user_version`. Các bảng gồm `records` theo UUID, `events` theo thứ tự ghi và `metadata` cho phiên bản làm việc. Mỗi lần lưu cập nhật dữ liệu và nhật ký hoàn tác trong cùng giao dịch. Phiên bản làm việc thay đổi sau mỗi lần ghi để phát hiện biểu mẫu cũ giữa các cửa sổ.
-- Tệp trao đổi có `format: "cto-workspace"`, `schema_version: 3`, `exported_at`, `records` và `events`. Một bản ghi có `id`, `kind`, `data` và `deleted`. Mỗi sự kiện có `id`, `at`, `action`, `undo_of` và danh sách cặp `before`/`after`. Các trường nghiệp vụ được định nghĩa trong `cto/domain.py`. Ngày nghiệp vụ dùng `YYYY-MM-DD`. Dấu thời gian dùng ISO 8601 có múi giờ.
-- SQLite và tệp JSON phiên bản 1 và 2 được chuyển tự động sang phiên bản 3. Dự án cũ có link GitLab để trống. Với dữ liệu phiên bản 1, tiến độ dự án bắt đầu ở 0%, rủi ro đã xử lý bắt đầu ở 100% và các rủi ro còn lại bắt đầu ở 0%. Bản nhập được đối chiếu với nhật ký đã phát lại trước khi ghi đè.
+- Tệp trao đổi có `format: "cto-workspace"`, `schema_version: 4`, `exported_at`, `records` và `events`. Một bản ghi có `id`, `kind`, `data` và `deleted`. Mỗi sự kiện có `id`, `at`, `action`, `undo_of` và danh sách cặp `before`/`after`. Các trường nghiệp vụ được định nghĩa trong `cto/domain.py`. Ngày nghiệp vụ dùng `YYYY-MM-DD`. Dấu thời gian dùng ISO 8601 có múi giờ.
+- SQLite và tệp JSON phiên bản 1–3 được chuyển tự động sang phiên bản 4. Dự án từ các bản cũ mặc định chưa ghim, với link GitLab hiện có được giữ lại. Với dữ liệu phiên bản 1, tiến độ dự án bắt đầu ở 0%, rủi ro đã xử lý bắt đầu ở 100% và các rủi ro còn lại bắt đầu ở 0%. Bản nhập được đối chiếu với nhật ký đã phát lại trước khi ghi đè.
 
 ## Kiểm thử và quản lý mã nguồn
 
