@@ -137,7 +137,7 @@ def report(view, scope, requested, include_children, person_id=None):
     sheets = []
     if scope != "people":
         rows = [["Dự án", "Dự án cha", "Mục đích", "Ghi chú", "Trạng thái", "Tiến độ",
-                 "Nhân sự hiện tại", "Mục tiêu quá hạn", "Rủi ro ≥ 15", "Đánh giá mới nhất (1–5)", "Ngày đánh giá"]]
+                 "Nhân sự hiện tại", "Mục tiêu quá hạn", "Rủi ro ≥ 15", "Đánh giá mới nhất (1–5)", "Ngày đánh giá", "Link GitLab"]]
         for key in projects:
             data = records[key]["data"]
             related = by_project[key]
@@ -151,7 +151,7 @@ def report(view, scope, requested, include_children, person_id=None):
                          sum(bool(g["data"]["due"] and g["data"]["due"] < when and g["data"]["progress"] < 100) for g in goals),
                          sum(r["data"]["status"] != "resolved" and r["data"]["progress"] < 100
                              and r["data"]["impact"] * r["data"]["likelihood"] >= 15 for r in related["risk"]),
-                         latest.get("score"), latest.get("date")])
+                         latest.get("score"), latest.get("date"), data["gitlab_url"]])
         sheets.append(("Dự án", rows, (6,)))
         details = [
             ("goal", "Mục tiêu", ["Mục tiêu", "Loại", "Tiến độ", "Hạn", "Ghi chú"],

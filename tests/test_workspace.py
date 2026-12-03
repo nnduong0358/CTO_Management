@@ -144,11 +144,14 @@ class WorkspaceTest(unittest.TestCase):
         snapshot["schema_version"] = 1
         for row in snapshot["records"]:
             row["data"].pop("progress")
+            row["data"].pop("gitlab_url", None)
         for event in snapshot["events"]:
             for change in event["changes"]:
                 change["after"]["data"].pop("progress")
+                change["after"]["data"].pop("gitlab_url", None)
         records, events = validate_snapshot(snapshot)
         self.assertEqual(records[project["id"]]["data"]["progress"], 0)
+        self.assertEqual(records[project["id"]]["data"]["gitlab_url"], "")
         self.assertEqual(records[risk["id"]]["data"]["progress"], 100)
         with self.store.connection(write=True) as conn:
             for row in snapshot["records"]:
@@ -160,6 +163,52 @@ class WorkspaceTest(unittest.TestCase):
         self.assertEqual(updated.view()["events"], events)
         with sqlite3.connect(updated.filename) as conn:
             self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], d.VERSION)
+
+    def test_migrates_v2_project_history_for_import_and_undo(self):
+        project = self.project("Tên cũ")
+        renamed = self.save("project", project["id"], **{**project["data"], "name": "Tên mới", "progress": 37})
+        snapshot = self.store.export()
+        snapshot["schema_version"] = 2
+        snapshot["records"][0]["data"].pop("gitlab_url")
+        for event in snapshot["events"]:
+            for change in event["changes"]:
+                for row in (change["before"], change["after"]):
+                    if row:
+                        row["data"].pop("gitlab_url")
+
+        self.store.replace(snapshot, self.revision, lambda before: "backup.json")
+        imported = self.store.view()["records"][0]
+        self.assertEqual(imported, renamed["record"])
+
+        with self.store.connection(write=True) as conn:
+            self.store._write_record(conn, snapshot["records"][0])
+            for event in snapshot["events"]:
+                conn.execute("UPDATE events SET payload=? WHERE id=?", (json.dumps(event), event["id"]))
+            conn.execute("PRAGMA user_version=2")
+        self.store = Store(self.store.filename)
+        self.assertEqual(self.store.view()["records"][0], imported)
+        self.store.undo(renamed["event"]["id"], self.revision)
+        self.assertEqual(self.store.view()["records"][0], project)
+
+    def test_project_gitlab_url_is_optional_and_validated(self):
+        project = self.project("Nền tảng")
+        project_data = project["data"]
+        self.assertEqual(project_data["gitlab_url"], "")
+        url = "https://gitlab.intranet.example:8443/team/platform?ref=main&tab=files"
+        for invalid in ("javascript:alert(1)", "//gitlab.example/team", "https://", "https://gitlab.example:abc",
+                        "https://user:secret@gitlab.example/team", "https://gitlab.example/team project"):
+            with self.subTest(url=invalid), self.assertRaisesRegex(d.DomainError, "Link GitLab"):
+                self.save("project", project["id"], **{**project_data, "gitlab_url": invalid})
+
+        saved = self.save("project", project["id"], **{**project_data, "gitlab_url": url})["record"]
+        self.assertEqual(saved["data"]["gitlab_url"], url)
+        old_client_data = {key: value for key, value in project_data.items() if key != "gitlab_url"}
+        updated = self.save("project", project["id"], **{**old_client_data, "name": "Đổi tên"})["record"]
+        self.assertEqual(updated["data"]["gitlab_url"], url)
+        cleared = self.save("project", project["id"], **{**updated["data"], "gitlab_url": ""})
+        self.store.undo(cleared["event"]["id"], self.revision)
+        records, _ = validate_snapshot(self.store.export())
+        self.assertEqual(records[project["id"]]["data"]["gitlab_url"], url)
 
     def test_temporary_transfer_and_restore_as_group(self):
         source, target, person, assigned = self.transfer_setup("2026-05-01")

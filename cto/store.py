@@ -34,8 +34,8 @@ class Store:
                         conn.execute(statement)
                 conn.execute("INSERT INTO metadata VALUES ('revision', ?)", (d.new_id(),))
                 conn.execute(f"PRAGMA user_version = {d.VERSION}")
-            elif version == 1:
-                records, events = validate_snapshot({**self._export(conn), "schema_version": 1})
+            elif version in (1, 2):
+                records, events = validate_snapshot({**self._export(conn), "schema_version": version})
                 for row in records.values():
                     self._write_record(conn, row)
                 conn.executemany("UPDATE events SET payload=? WHERE id=?",
@@ -140,12 +140,16 @@ class Store:
                 assignments = [self._row(kind, {**shared, "role": role}) for role in roles]
                 return {**self._apply(conn, records, assignments, "create"), "record": assignments[0]}
             if identifier is None:
+                if kind == "project" and isinstance(data, dict):
+                    data = {"gitlab_url": "", **data}
                 row = self._row(kind, data)
                 action = "create"
             else:
                 current = self._find(records, identifier)
                 if current["kind"] != kind:
                     raise d.DomainError("Loại bản ghi không hợp lệ.")
+                if kind == "project" and isinstance(data, dict):
+                    data = {"gitlab_url": current["data"]["gitlab_url"], **data}
                 row = {**current, "data": d.normalize(kind, data)}
                 action = "update"
                 if kind == "project" and current["data"]["status"] != row["data"]["status"]:
@@ -344,13 +348,15 @@ def _timestamp(value):
         return False
 
 
-def _row_shape(row, legacy=False):
+def _row_shape(row, version):
     if (not isinstance(row, dict) or row.keys() != {"id", "kind", "data", "deleted"}
             or not d.is_id(row["id"]) or type(row["deleted"]) is not bool or not isinstance(row["data"], dict)):
         raise d.DomainError("Bản ghi trong bản sao lưu không hợp lệ.")
-    if legacy and row["kind"] in ("project", "risk") and "progress" not in row["data"]:
+    if version == 1 and row["kind"] in ("project", "risk") and "progress" not in row["data"]:
         progress = 100 if row["kind"] == "risk" and row["data"].get("status") == "resolved" else 0
         row = {**row, "data": {**row["data"], "progress": progress}}
+    if version < 3 and row["kind"] == "project" and "gitlab_url" not in row["data"]:
+        row = {**row, "data": {**row["data"], "gitlab_url": ""}}
     if d.normalize(row["kind"], row["data"]) != row["data"]:
         raise d.DomainError("Bản ghi trong bản sao lưu không hợp lệ.")
     return row
@@ -358,15 +364,15 @@ def _row_shape(row, legacy=False):
 
 def validate_snapshot(snapshot):
     if (not isinstance(snapshot, dict) or snapshot.get("format") != d.FORMAT
-            or type(snapshot.get("schema_version")) is not int or snapshot["schema_version"] not in (1, d.VERSION)):
+            or type(snapshot.get("schema_version")) is not int or snapshot["schema_version"] not in (1, 2, d.VERSION)):
         raise d.DomainError("Tệp không đúng định dạng CTO Workspace hoặc phiên bản chưa được hỗ trợ.")
     if (not _timestamp(snapshot.get("exported_at"))
             or not isinstance(snapshot.get("records"), list) or not isinstance(snapshot.get("events"), list)):
         raise d.DomainError("Bản sao lưu thiếu dữ liệu hoặc lịch sử.")
-    legacy = snapshot["schema_version"] == 1
+    version = snapshot["schema_version"]
     records = {}
     for raw in snapshot["records"]:
-        row = _row_shape(raw, legacy)
+        row = _row_shape(raw, version)
         if row["id"] in records:
             raise d.DomainError("Bản sao lưu chứa mã bản ghi trùng lặp.")
         records[row["id"]] = row
@@ -390,8 +396,8 @@ def validate_snapshot(snapshot):
         for change in event["changes"]:
             if not isinstance(change, dict) or change.keys() != {"before", "after"}:
                 raise d.DomainError("Bản sao lưu chứa thay đổi không hợp lệ.")
-            before = _row_shape(change["before"], legacy) if change["before"] is not None else None
-            after = _row_shape(change["after"], legacy)
+            before = _row_shape(change["before"], version) if change["before"] is not None else None
+            after = _row_shape(change["after"], version)
             identifier = after["id"]
             if (identifier in changed_ids or replay.get(identifier) != before or before == after
                     or (before and before["kind"] != after["kind"]) or (before is None and after["deleted"])):

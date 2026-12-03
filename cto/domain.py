@@ -1,10 +1,11 @@
 """Portable CTO data model and project inheritance."""
 from collections import defaultdict
 from datetime import date, datetime, timezone
+from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 FORMAT = "cto-workspace"
-VERSION = 2
+VERSION = 3
 
 ROLES = {
     "backend": "Dev Backend", "frontend": "Dev Frontend", "tester": "Tester",
@@ -96,13 +97,29 @@ def reference(label, required=False):
     return check
 
 
+def gitlab_url(value):
+    value = string("Link GitLab", 2048)(value)
+    if not value:
+        return ""
+    if not any(char.isspace() or ord(char) < 32 or ord(char) == 127 or char == "\\" for char in value):
+        try:
+            parts = urlsplit(value)
+            port = parts.port
+            if (parts.scheme in {"http", "https"} and parts.hostname and "@" not in parts.netloc
+                    and (port is None or port > 0)):
+                return value
+        except ValueError:
+            pass
+    raise DomainError("Link GitLab cần là địa chỉ HTTP hoặc HTTPS hợp lệ, không kèm thông tin đăng nhập.")
+
+
 TITLE = string("Tên", 180, True)
 NOTE = string("Ghi chú", 10000)
 PROGRESS = integer("Tiến độ", 0, 100)
 FIELDS = {
     "project": {"name": TITLE, "purpose": string("Mục đích", 4000),
                 "note": NOTE, "status": choice("Trạng thái", PROJECT_STATES),
-                "parent_id": reference("Dự án cha"), "progress": PROGRESS},
+                "parent_id": reference("Dự án cha"), "progress": PROGRESS, "gitlab_url": gitlab_url},
     "person": {"name": TITLE, "email": string("Email", 254), "note": NOTE},
     "assignment": {"project_id": reference("Dự án", True), "person_id": reference("Nhân sự", True),
                    "role": choice("Vai trò", ROLES), "start": day("Ngày bắt đầu", True),
