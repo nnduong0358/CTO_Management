@@ -5,14 +5,15 @@ from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 FORMAT = "cto-workspace"
-VERSION = 4
+VERSION = 5
 
 ROLES = {
     "backend": "Dev Backend", "frontend": "Dev Frontend", "tester": "Tester",
     "si": "SI", "manager": "Manager", "other": "Khác",
 }
 PROJECT_STATES = {"planned": "Lên kế hoạch", "active": "Đang thực hiện",
-                  "operating": "Đang hoạt động", "hold": "Tạm dừng", "closed": "Đã đóng"}
+                  "pre_operating": "Đang hoạt động nhưng chưa vận hành", "operating": "Đang hoạt động",
+                  "hold": "Tạm dừng", "closed": "Đã đóng"}
 GOAL_TYPES = {"delivery": "Mục tiêu dự án", "technical": "Mục tiêu kỹ thuật"}
 RISK_STATES = {"open": "Đang theo dõi", "mitigating": "Đang xử lý", "resolved": "Đã xử lý"}
 REVIEW_TYPES = {"project": "Dự án", "person": "Nhân sự"}
@@ -124,7 +125,7 @@ TITLE = string("Tên", 180, True)
 NOTE = string("Ghi chú", 10000)
 PROGRESS = integer("Tiến độ", 0, 100)
 FIELDS = {
-    "project": {"name": TITLE, "purpose": string("Mục đích", 4000),
+    "project": {"name": TITLE, "purpose": string("Mục đích", 4000, preserve_format=True),
                 "note": string("Ghi chú", 10000, preserve_format=True), "status": choice("Trạng thái", PROJECT_STATES),
                 "parent_id": reference("Dự án cha"), "progress": PROGRESS, "gitlab_url": gitlab_url, "pinned": pinned},
     "person": {"name": TITLE, "email": string("Email", 254), "note": NOTE},

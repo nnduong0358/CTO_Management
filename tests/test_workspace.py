@@ -90,6 +90,30 @@ class WorkspaceTest(unittest.TestCase):
         self.assertEqual([row["data"]["role"] for row in rows], ["backend"])
         validate_snapshot(self.store.export())
 
+    def test_editing_roles_changes_only_assignments_with_the_same_period(self):
+        _, _, _, backend = self.transfer_setup()
+        shared = {key: backend["data"][key] for key in ("project_id", "person_id", "start", "end")}
+        manager = self.save("assignment", **shared, role="manager", note="Ghi chú riêng")["record"]
+        self.save("assignment", **{**shared, "start": "2027-02-01"}, role="si", note="")
+        original = self.store.view()
+        with self.assertRaisesRegex(d.DomainError, "trùng thời gian"):
+            self.save("assignment", backend["id"], **shared, roles=["manager", "si"], note="Duy trì")
+        self.assertEqual(self.store.view(), original)
+
+        updated = self.save("assignment", backend["id"], **shared, roles=["manager", "tester"], note="Duy trì")
+        records = {row["id"]: row for row in self.store.view()["records"]}
+        self.assertTrue(records[backend["id"]]["deleted"])
+        self.assertEqual(records[manager["id"]], manager)
+        self.assertEqual({row["data"]["role"] for row in records.values()
+                          if row["kind"] == "assignment" and not row["deleted"]}, {"manager", "si", "tester"})
+        deleted = self.save("assignment", manager["id"], **shared, roles=[], note="Ghi chú riêng")
+        self.assertEqual(deleted["event"]["action"], "delete")
+        self.assertEqual(sum(not row["deleted"] for row in self.store.view()["records"] if row["kind"] == "assignment"), 1)
+        self.store.undo(deleted["event"]["id"], self.revision)
+        self.store.undo(updated["event"]["id"], self.revision)
+        self.assertEqual(sum(not row["deleted"] for row in self.store.view()["records"] if row["kind"] == "assignment"), 3)
+        validate_snapshot(self.store.export())
+
     def test_goals_and_risks_sync_across_levels_with_separate_progress(self):
         parent = self.project("Gốc")
         child = self.project("Con", parent["id"])
@@ -240,10 +264,14 @@ class WorkspaceTest(unittest.TestCase):
     def test_project_notes_preserve_line_breaks_and_indentation(self):
         project = self.project("Ghi chú có định dạng")
         note = "\n  Việc cần làm\n\n    - Mục con\n"
-        saved = self.save("project", project["id"], **{**project["data"], "note": note})["record"]
+        purpose = "\n  Cổng đối tác\n\n    - Vận hành\n"
+        saved = self.save("project", project["id"], **{**project["data"], "note": note, "purpose": purpose,
+                                                       "status": "pre_operating"})["record"]
         self.assertEqual(saved["data"]["note"], note)
         records, _ = validate_snapshot(self.store.export())
         self.assertEqual(records[project["id"]]["data"]["note"], note)
+        self.assertEqual(records[project["id"]]["data"]["purpose"], purpose)
+        self.assertEqual(records[project["id"]]["data"]["status"], "pre_operating")
         cleared = self.save("project", project["id"], **{**saved["data"], "note": " \n "})
         self.assertEqual(cleared["record"]["data"]["note"], "")
 

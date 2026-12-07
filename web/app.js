@@ -4,13 +4,15 @@ const $ = (selector, root = document) => root.querySelector(selector);
 const content = $("#content");
 const dialog = $("#dialog");
 const dialogForm = $("#dialog-form");
+const discardDialog = $("#discard-dialog");
 const previewDialog = $("#project-preview");
 const previewTooltip = $("#project-preview-tooltip");
 const labels = {
   project: "Dự án", person: "Nhân sự", goal: "Mục tiêu", assignment: "Phân công",
   risk: "Rủi ro", review: "Đánh giá", milestone: "Cột mốc", inherited_progress: "Tiến độ kế thừa",
 };
-const states = { planned: "Lên kế hoạch", active: "Đang thực hiện", operating: "Đang hoạt động", hold: "Tạm dừng", closed: "Đã đóng" };
+const states = { planned: "Lên kế hoạch", active: "Đang thực hiện",
+  pre_operating: "Đang hoạt động nhưng chưa vận hành", operating: "Đang hoạt động", hold: "Tạm dừng", closed: "Đã đóng" };
 const roles = { backend: "Dev Backend", frontend: "Dev Frontend", tester: "Tester", si: "SI", manager: "Manager", other: "Khác" };
 const goalTypes = { delivery: "Mục tiêu dự án", technical: "Mục tiêu kỹ thuật" };
 const riskStates = { open: "Đang theo dõi", mitigating: "Đang xử lý", resolved: "Đã xử lý" };
@@ -36,6 +38,8 @@ let grouped = {};
 let byProject = new Map();
 let glance = new Map();
 let dialogAction;
+let dialogInitialFields;
+let afterDiscard;
 let toastTimer;
 let backupSettings;
 let backupLoading = false;
@@ -100,7 +104,7 @@ async function api(path, data, download = false) {
 
 async function refresh() {
   const snapshot = await api("state");
-  if (snapshot.schema_version !== 4) throw new Error(restartMessage);
+  if (snapshot.schema_version !== 5) throw new Error(restartMessage);
   state = snapshot;
   byId = new Map(state.records.map((row) => [row.id, row]));
   grouped = Object.fromEntries(Object.keys(labels).map((kind) => [kind, []]));
@@ -198,7 +202,7 @@ function tree(rows, { root = null, match = () => true, maxDepth = Infinity, mana
         <div class="tree-info">${toggle || '<span class="nav-symbol folder" aria-hidden="true"></span>'}<div>
           <div class="project-title"><a class="link-strong" href="#/projects/${row.id}"${drag}>${esc(row.data.name)}</a>
             ${gitlabLink(row.data)}${count ? `<span class="tree-count">${count} dự án con</span>` : ""}</div>
-          ${(manage || depth === 0) && row.data.purpose ? `<span class="tree-subtitle">${esc(row.data.purpose)}</span>` : ""}
+          ${(manage || depth === 0) && row.data.purpose ? `<span class="tree-subtitle record-text">${esc(row.data.purpose)}</span>` : ""}
         </div></div>
         <div>${statusBadge(row.data.status)}</div><div>${progress(glance.get(row.id).progress)}</div>
         ${readOnly ? "" : projectControls(row, manage)}
@@ -206,7 +210,9 @@ function tree(rows, { root = null, match = () => true, maxDepth = Infinity, mana
     }).join("")}</ul>`;
   };
   const html = branch(root, 0);
-  return html ? `<div class="tree-area">${html}</div>` : empty("Không có dự án trong danh sách");
+  const rootDrop = manage && rows.some((row) => visible.has(row.id) && row.data.parent_id) ?
+    '<div class="project-root-drop text-small" data-project-root-drop>Thả vào đây để đưa dự án lên cấp cao nhất</div>' : "";
+  return html ? `<div class="tree-area">${rootDrop}${html}</div>` : empty("Không có dự án trong danh sách");
 }
 
 function metric(title, number, caption, symbol, color = "") {
@@ -327,12 +333,13 @@ function clearProjectDrag() {
   setProjectDropTarget(null);
 }
 
-function projectDropRow(target) {
-  const row = target.closest("[data-project-row]");
-  const id = row?.dataset.projectRow;
+function projectDropZone(target) {
+  const zone = target.closest("[data-project-row], [data-project-root-drop]");
+  if (!zone) return null;
   const previousParent = byId.get(draggedProjectId)?.data.parent_id;
-  if (!id || id === previousParent || lineage(id).some((project) => project.id === draggedProjectId)) return null;
-  return row;
+  const id = zone.dataset.projectRow || null;
+  if (id === previousParent || lineage(id).some((project) => project.id === draggedProjectId)) return null;
+  return zone;
 }
 
 function editActions(row) {
@@ -821,7 +828,28 @@ function openDialog(title, fields, action, saveLabel = "Lưu", destructive = fal
   submit.classList.toggle("primary", !destructive);
   submit.classList.toggle("danger", destructive);
   dialogAction = action;
+  dialogInitialFields = editorFields();
   dialog.showModal();
+}
+
+function editorFields() {
+  return JSON.stringify([...dialogForm.querySelectorAll("input, select, textarea")].map((field) => {
+    if (field.type === "checkbox" || field.type === "radio") return field.checked;
+    if (field.type === "file") return [...field.files].map((file) => [file.name, file.size, file.lastModified]);
+    return field.value;
+  }));
+}
+
+function requestEditorClose(then) {
+  if (!dialog.open || discardDialog.open || $("#dialog-submit").disabled) return;
+  if (editorFields() === dialogInitialFields) {
+    dialog.close();
+    then?.();
+    return;
+  }
+  afterDiscard = then;
+  discardDialog.returnValue = "";
+  discardDialog.showModal();
 }
 
 function formValue(data, key) {
@@ -843,7 +871,7 @@ function quickEditProject(id) {
       ${textarea("Mục đích", "purpose", project.data.purpose, 4000)}
       ${textarea("Ghi chú", "note", project.data.note, 10000)}
     </div>`, async (form) => {
-      const data = { ...project.data, name: formValue(form, "name"), purpose: formValue(form, "purpose"),
+      const data = { ...project.data, name: formValue(form, "name"), purpose: form.get("purpose"),
         note: form.get("note"), status: formValue(form, "status"),
         progress: Number(form.get("progress") ?? project.data.progress) };
       const result = await api("save", { revision, id, kind: "project", data });
@@ -868,14 +896,33 @@ function confirmProjectMove(id, parentId) {
   const project = byId.get(id);
   const parent = byId.get(parentId);
   const revision = state.revision;
-  openDialog("Đổi dự án cha",
-    `<p>Chuyển <strong>${esc(project.data.name)}</strong> thành dự án con của
-      <strong>${esc(parent.data.name)}</strong>?</p>`, async () => {
+  const destination = parent ? `thành dự án con của <strong>${esc(parent.data.name)}</strong>` : "lên cấp cao nhất";
+  openDialog("Đổi dự án cha", `<p>Chuyển <strong>${esc(project.data.name)}</strong> ${destination}?</p>`, async () => {
       const data = { ...project.data, parent_id: parentId };
       await api("save", { revision, id, kind: "project", data });
       collapsedProjects.delete(parentId);
       return { message: "Đã đổi dự án cha.", refresh: true, highlight: id };
     }, "Xác nhận");
+}
+
+function assignmentRoles(assignment) {
+  const selected = new Set(assignment ? relevant(assignment.project_id, "assignment")
+    .filter(({ data }) => data.person_id === assignment.person_id && data.start === assignment.start && data.end === assignment.end)
+    .map(({ data }) => data.role) : []);
+  return `<fieldset class="wide"><legend>Vai trò · Chọn một hoặc nhiều</legend><div class="role-options">
+    ${Object.entries(roles).map(([value, label]) => `<label class="check">
+      <input type="checkbox" name="roles" value="${value}"${selected.has(value) ? " checked" : ""}>${label}</label>`).join("")}
+    </div>${assignment ? '<p class="help">Bỏ chọn vai trò để xóa mềm trong cùng khoảng thời gian khi lưu.</p>' : ""}</fieldset>`;
+}
+
+function assignmentEndField(value) {
+  return `<div class="control">
+    <div class="field-label"><label for="assignment-end">Ngày kết thúc</label>
+      <span class="field-help"><button type="button" aria-label="Giải thích ngày kết thúc" aria-describedby="assignment-end-help">?</button>
+        <span id="assignment-end-help" role="tooltip">Phân công kết thúc ngay khi sang ngày này.</span>
+      </span></div>
+    <input id="assignment-end" name="end" type="date" value="${esc(value)}">
+  </div>`;
 }
 
 function progressInput(value) {
@@ -950,13 +997,9 @@ function recordForm(args) {
       select("Trạng thái", "status", riskStates, d.status || "open") +
       select("Người phụ trách", "owner_id", personOptions(), d.owner_id, "Chưa phân công") +
       progressInput(d.progress) + textarea("Phương án xử lý", "mitigation", d.mitigation, 10000) + note,
-    assignment: () => requiredProject() + requiredPerson() + (row ? select("Vai trò", "role", roles, d.role) :
-      `<fieldset class="wide"><legend>Vai trò · Chọn một hoặc nhiều</legend><div class="role-options">
-        ${Object.entries(roles).map(([value, label]) =>
-          `<label class="check"><input type="checkbox" name="roles" value="${value}">${label}</label>`).join("")}
-      </div></fieldset>`) +
+    assignment: () => requiredProject() + requiredPerson() + assignmentRoles(row?.data) +
       input("Ngày bắt đầu", "start", d.start || state.today, { type: "date", required: true }) +
-      input("Ngày kết thúc", "end", d.end, { type: "date" }, "Phân công kết thúc ngay khi sang ngày này.") + note,
+      assignmentEndField(d.end) + note,
     review: () => {
       const type = d.type || args.type || "project";
       return requiredProject() + `<input type="hidden" name="type" value="${type}">` +
@@ -979,7 +1022,10 @@ function recordForm(args) {
   openDialog(`${row ? "Sửa" : "Thêm"} ${labels[kind].toLocaleLowerCase("vi")}`,
     `<div class="form-grid">${fields[kind]()}</div>`, async (form) => {
       const data = Object.fromEntries([...form.keys()].map((key) => [key, formValue(form, key)]));
-      if (kind === "project") data.note = form.get("note");
+      if (kind === "project") {
+        data.note = form.get("note");
+        data.purpose = form.get("purpose");
+      }
       for (const key of ["progress", "likelihood", "impact", "score"]) {
         if (key in data) data[key] = Number(data[key]);
       }
@@ -988,14 +1034,14 @@ function recordForm(args) {
       }
       if (kind === "review" && data.type === "project") data.person_id = null;
       if (kind === "project") data.progress ??= d.progress ?? 0;
-      if (kind === "assignment" && !row) {
-        if (!state.multi_role_assignments) throw new Error(restartMessage);
+      if (kind === "assignment") {
         data.roles = form.getAll("roles");
-        if (!data.roles.length) throw new Error("Hãy chọn ít nhất một vai trò.");
+        if (!row && !data.roles.length) throw new Error("Hãy chọn ít nhất một vai trò.");
       }
       const result = await api("save", { revision, kind, id: row?.id, data });
+      if (!row && kind === "project" && data.parent_id) collapsedProjects.delete(data.parent_id);
       return { message: result.event ? "Đã lưu thay đổi." : "Nội dung đã được lưu.", refresh: true,
-        go: !row && kind === "project" ? `#/projects/${result.record.id}` : undefined };
+        highlight: kind === "project" && result.event ? result.record.id : null };
     });
   if (kind === "project") toggleProjectProgress($("#dialog-fields select[name=status]").value);
 }
@@ -1121,7 +1167,7 @@ async function download(path, payload, fallback) {
 }
 
 const commands = {
-  cancel: () => dialog.close(),
+  cancel: () => requestEditorClose(),
   edit: recordForm,
   "quick-edit-project": ({ id }) => quickEditProject(id),
   "pin-project": ({ id }) => toggleProjectPin(id),
@@ -1185,7 +1231,7 @@ function isDialogBackdrop(event, modal) {
   return event.clientX < left || event.clientX >= right || event.clientY < top || event.clientY >= bottom;
 }
 
-for (const modal of [dialog, previewDialog]) {
+for (const modal of [dialog, previewDialog, discardDialog]) {
   let pressedBackdrop = false;
   modal.addEventListener("pointerdown", (event) => {
     pressedBackdrop = isDialogBackdrop(event, modal);
@@ -1193,12 +1239,24 @@ for (const modal of [dialog, previewDialog]) {
   modal.addEventListener("click", (event) => {
     const dismiss = pressedBackdrop && isDialogBackdrop(event, modal);
     pressedBackdrop = false;
-    if (dismiss && (modal !== dialog || !$("#dialog-submit").disabled)) modal.close();
+    if (dismiss) {
+      if (modal === dialog) requestEditorClose();
+      else modal.close();
+    }
   });
 }
 
 dialog.addEventListener("cancel", (event) => {
-  if ($("#dialog-submit").disabled) event.preventDefault();
+  event.preventDefault();
+  requestEditorClose();
+});
+
+discardDialog.addEventListener("close", () => {
+  if (discardDialog.returnValue === "discard") {
+    dialog.close();
+    afterDiscard?.();
+  }
+  afterDiscard = undefined;
 });
 
 dialogForm.addEventListener("input", (event) => {
@@ -1212,8 +1270,10 @@ dialogForm.addEventListener("input", (event) => {
 });
 
 dialogForm.addEventListener("click", (event) => {
-  if (event.target.closest("a[data-person-match]") && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
-    dialog.close();
+  const match = event.target.closest("a[data-person-match]");
+  if (match && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
+    event.preventDefault();
+    requestEditorClose(() => { location.href = match.href; });
   }
 });
 
@@ -1300,7 +1360,7 @@ content.addEventListener("dragstart", (event) => {
 
 content.addEventListener("dragover", (event) => {
   if (!draggedProjectId) return;
-  const target = projectDropRow(event.target);
+  const target = projectDropZone(event.target);
   setProjectDropTarget(target);
   if (target) {
     event.preventDefault();
@@ -1316,9 +1376,9 @@ content.addEventListener("drop", (event) => {
   if (!draggedProjectId) return;
   event.preventDefault();
   const id = draggedProjectId;
-  const parentId = projectDropRow(event.target)?.dataset.projectRow;
+  const target = projectDropZone(event.target);
   clearProjectDrag();
-  if (parentId) confirmProjectMove(id, parentId);
+  if (target) confirmProjectMove(id, target.dataset.projectRow || null);
 });
 
 content.addEventListener("dragend", clearProjectDrag);

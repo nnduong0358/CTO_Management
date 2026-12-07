@@ -34,7 +34,7 @@ class Store:
                         conn.execute(statement)
                 conn.execute("INSERT INTO metadata VALUES ('revision', ?)", (d.new_id(),))
                 conn.execute(f"PRAGMA user_version = {d.VERSION}")
-            elif version in (1, 2, 3):
+            elif 1 <= version < d.VERSION:
                 records, events = validate_snapshot({**self._export(conn), "schema_version": version})
                 for row in records.values():
                     self._write_record(conn, row)
@@ -126,19 +126,50 @@ class Store:
         self._write_event(conn, event)
         return {"revision": self._bump_revision(conn), "event": event}
 
+    def _save_assignment_roles(self, conn, records, data, identifier):
+        current = self._find(records, identifier, "assignment") if identifier is not None else None
+        roles = data["roles"]
+        if not isinstance(roles, list) or len(roles) > len(d.ROLES) or "role" in data:
+            raise d.DomainError("Danh sách vai trò không hợp lệ.")
+        if not roles and not current:
+            raise d.DomainError("Hãy chọn ít nhất một vai trò khi tạo phân công.")
+        roles = [d.choice("Vai trò", d.ROLES)(role) for role in roles]
+        if len(set(roles)) != len(roles):
+            raise d.DomainError("Mỗi vai trò chỉ được chọn một lần.")
+
+        previous = current["data"] if current else None
+        group = {}
+        if previous:
+            keys = ("project_id", "person_id", "start", "end")
+            group = {row["data"]["role"]: row for row in records.values()
+                     if row["kind"] == "assignment" and not row["deleted"]
+                     and all(row["data"][key] == previous[key] for key in keys)}
+        shared = {key: value for key, value in data.items() if key != "roles"}
+        keep_notes = previous is not None and shared.get("note") == previous["note"]
+        assigned = []
+        for role in roles:
+            existing = group.pop(role, None)
+            fields = {**shared, "role": role}
+            if existing:
+                if keep_notes:
+                    fields["note"] = existing["data"]["note"]
+                assigned.append({**existing, "data": d.normalize("assignment", fields)})
+            else:
+                assigned.append(self._row("assignment", fields))
+
+        changes = assigned + [{**row, "deleted": True} for row in group.values()]
+        action = "create" if not current else "update" if assigned else "delete"
+        result = self._apply(conn, records, changes, action)
+        return {**result, "record": assigned[0] if assigned else None}
+
     def save(self, payload):
         with self.connection(write=True) as conn:
             self._guard(conn, payload.get("revision"))
             records = self._records(conn)
             kind, data = payload.get("kind"), payload.get("data")
             identifier = payload.get("id")
-            if kind == "assignment" and identifier is None and isinstance(data, dict) and "roles" in data:
-                roles = data["roles"]
-                if not isinstance(roles, list) or not 1 <= len(roles) <= len(d.ROLES) or "role" in data:
-                    raise d.DomainError("Hãy chọn ít nhất một vai trò hợp lệ.")
-                shared = {key: value for key, value in data.items() if key != "roles"}
-                assignments = [self._row(kind, {**shared, "role": role}) for role in roles]
-                return {**self._apply(conn, records, assignments, "create"), "record": assignments[0]}
+            if kind == "assignment" and isinstance(data, dict) and "roles" in data:
+                return self._save_assignment_roles(conn, records, data, identifier)
             if identifier is None:
                 if kind == "project" and isinstance(data, dict):
                     data = {"gitlab_url": "", "pinned": False, **data}
