@@ -30,7 +30,7 @@ const titles = { home: "Tổng quan", projects: "Dự án", people: "Nhân sự"
 const tabs = { overview: "Tổng quan", goals: "Mục tiêu", team: "Nhân sự", risks: "Rủi ro",
   reviews: "Đánh giá", timeline: "Dòng thời gian" };
 const projectFilter = { query: "", status: "open" };
-const collapsedProjects = new Set();
+const expandedProjects = new Set();
 const historyFilter = { project: "", action: "", period: "important" };
 let state;
 let byId = new Map();
@@ -188,7 +188,7 @@ function tree(rows, { root = null, match = () => true, maxDepth = Infinity, mana
     const listItems = (children.get(parent) || []).filter((row) => visible.has(row.id));
     if (!listItems.length) return "";
     return `<ul${depth === 0 ? ' class="tree"' : attributes}>${listItems.map((row) => {
-      const expanded = !collapsedProjects.has(row.id);
+      const expanded = expandedProjects.has(row.id);
       const branchId = `project-children-${row.id}`;
       const subtree = branch(row.id, depth + 1, manage ? ` id="${branchId}"${expanded ? "" : " hidden"}` : "");
       const label = esc(branchLabel(row.data.name, expanded));
@@ -227,6 +227,12 @@ function attention(title, rows, tab, tone, info) {
       : `<span class="muted text-small">${info}</span>`}</div>`;
 }
 
+function projectCountsByStatus() {
+  const counts = Object.fromEntries(Object.keys(states).map((status) => [status, 0]));
+  for (const { data } of grouped.project) counts[data.status]++;
+  return counts;
+}
+
 function dashboard() {
   const open = grouped.project.filter((row) => row.data.status !== "closed");
   const openIds = new Set(open.map((row) => row.id));
@@ -234,7 +240,7 @@ function dashboard() {
     .sort((a, b) => a.data.due.localeCompare(b.data.due));
   const risks = grouped.risk.filter((row) => openIds.has(row.data.project_id) && isHigh(row.data))
     .sort((a, b) => severity(b.data) - severity(a.data));
-  const active = open.filter((row) => row.data.status === "active").length;
+  const counts = projectCountsByStatus();
   const assigned = new Set(grouped.assignment.filter((row) => openIds.has(row.data.project_id) && isCurrent(row.data))
     .map((row) => row.data.person_id)).size;
   const projectBody = open.length ? tree(grouped.project, { match: (row) => openIds.has(row.id), maxDepth: 3 }) :
@@ -242,7 +248,7 @@ function dashboard() {
       button("+ Dự án mới", "edit", { kind: "project" }));
   return heading("Tổng quan điều hành", "Theo dõi dự án, nhân sự và rủi ro kỹ thuật trong một không gian.", button("+ Dự án mới", "edit", { kind: "project" }, "primary"), true) +
     `<div class="metrics">
-      ${metric("Dự án đang mở", open.length, `${active} đang thực hiện`, "▤")}
+      ${metric("Dự án đang mở", open.length, `${counts.active} đang thực hiện`, "▤")}
       ${metric("Nhân sự đang tham gia", assigned, `${grouped.person.length} trong danh bạ`, "♙", "green")}
       ${metric("Mục tiêu quá hạn", late.length, "Thuộc dự án đang mở", "◷", "orange")}
       ${metric("Rủi ro cao", risks.length, "Điểm ≥ 15 · chưa xử lý xong", "!", "red")}
@@ -251,6 +257,8 @@ function dashboard() {
       ${panel("Danh mục dự án", projectBody, '<a class="link-strong text-small" href="#/projects">Tất cả dự án</a>')}
       ${panel("Mốc gần đây", timeline(state.events.filter(importantEvent).slice(-3), false), '<a class="link-strong text-small" href="#/history">Xem lịch sử</a>')}
     </div><div>
+      ${panel("Dự án theo trạng thái", `<dl class="project-status-counts">${Object.entries(counts).map(([status, count]) =>
+        `<div><dt>${statusBadge(status)}</dt><dd>${count}</dd></div>`).join("")}</dl>`)}
       ${panel("Cần theo dõi", attention("Mục tiêu quá hạn", late, "warn", "Không có mục tiêu quá hạn.") +
         attention("Rủi ro cao", risks, "high", "Không có rủi ro ở mức cao."))}
       ${panel("Cột mốc sắp tới", upcoming(openIds))}
@@ -266,21 +274,28 @@ function upcoming(openIds) {
 }
 
 function projectsPage() {
+  const statusOptions = Object.fromEntries(Object.entries(projectCountsByStatus())
+    .map(([status, count]) => [status, `${states[status]} (${count})`]));
   return heading("Dự án", "Quản lý danh mục dự án theo cấu trúc cha – con.",
     button("+ Dự án mới", "edit", { kind: "project" }, "primary")) +
     `<section class="panel"><div class="toolbar">
       <label class="control">Tìm dự án<input id="project-query" type="search" value="${esc(projectFilter.query)}" placeholder="Tên hoặc mục đích"></label>
-      <label class="control">Trạng thái<select id="project-status" aria-label="Trạng thái">${options({ all: "Tất cả", open: "Đang mở", ...states }, projectFilter.status)}</select></label>
+      <label class="control">Trạng thái<select id="project-status" aria-label="Trạng thái">${options({ all: "Tất cả", open: "Đang mở", ...statusOptions }, projectFilter.status)}</select></label>
     </div><div id="project-tree">${filteredTree()}</div></section>`;
 }
 
-function filteredTree() {
+function filteredTree(revealMatches = false) {
   const query = projectFilter.query.trim().toLocaleLowerCase("vi");
   const status = projectFilter.status;
   const matches = grouped.project.filter(({ data }) => {
     return (status === "all" || (status === "open" ? data.status !== "closed" : data.status === status)) &&
       `${data.name} ${data.purpose}`.toLocaleLowerCase("vi").includes(query);
   });
+  if (revealMatches && (query || status in states)) {
+    for (const row of matches) {
+      for (const ancestor of lineage(row.data.parent_id)) expandedProjects.add(ancestor.id);
+    }
+  }
   const visibleIds = new Set(matches.map(({ id }) => id));
   return `<div class="project-tree-tools"><div>
     <p class="muted text-small" role="status">${countLabel(matches.length)} dự án</p>
@@ -292,8 +307,8 @@ function filteredTree() {
 function setProjectBranch(toggle, expanded) {
   const id = toggle.dataset.projectBranch;
   const label = branchLabel(toggle.dataset.projectName, expanded);
-  if (expanded) collapsedProjects.delete(id);
-  else collapsedProjects.add(id);
+  if (expanded) expandedProjects.add(id);
+  else expandedProjects.delete(id);
   toggle.setAttribute("aria-expanded", String(expanded));
   toggle.setAttribute("aria-label", label);
   toggle.title = label;
@@ -316,8 +331,8 @@ function syncProjectTreeToggle() {
 
 function updateProjectTree() {
   clearProjectDrag();
-  collapsedProjects.clear();
-  $("#project-tree").innerHTML = filteredTree();
+  expandedProjects.clear();
+  $("#project-tree").innerHTML = filteredTree(true);
   syncProjectTreeToggle();
 }
 
@@ -469,24 +484,64 @@ function projectGoals(id) {
   newIn("goal", id, "+ Mục tiêu"), countLabel(rows.length));
 }
 
-function assignmentList(rows, showPerson) {
+const assignmentPhases = ["Hiện tại", "Sắp tới", "Đã kết thúc"];
+
+function assignmentPhase(data) {
+  return isCurrent(data) ? 0 : data.start > state.today ? 1 : 2;
+}
+
+function assignmentActions(row) {
+  const transfer = assignmentPhase(row.data) < 2 ? button("Điều chuyển", "transfer", { id: row.id }, "secondary compact") : "";
+  return transfer + editActions(row);
+}
+
+function assignmentDescription(a) {
+  return `<p class="muted text-small">${dateLabel(a.start)} → ${a.end ? dateLabel(a.end) : "Không giới hạn"}</p>
+    ${a.note ? `<p class="record-text">${esc(a.note)}</p>` : ""}`;
+}
+
+function assignmentRow(row, title = "") {
+  const a = row.data;
+  const phase = assignmentPhase(a);
+  return listRow(`<div class="status-line">${title ? `<h3>${title}</h3>` : ""}
+    ${badge(roles[a.role], "info")}${badge(assignmentPhases[phase], phase === 0 ? "success" : "")}</div>
+    ${assignmentDescription(a)}`, assignmentActions(row));
+}
+
+function assignmentList(rows) {
+  return rows.length ? list(dateSorted(rows).map((row) => assignmentRow(row, projectLink(row.data.project_id)))) :
+    empty("Chưa có phân công");
+}
+
+function projectAssignmentList(rows) {
   if (!rows.length) return empty("Chưa có phân công");
-  return list(dateSorted(rows).map((row) => {
-    const a = row.data;
-    const current = isCurrent(a);
-    const next = a.start > state.today;
-    const canTransfer = current || next;
-    return listRow(`<div class="status-line"><h3>${showPerson ? personLink(a.person_id) : projectLink(a.project_id)}</h3>
-      ${badge(roles[a.role], "info")}${badge(current ? "Hiện tại" : next ? "Sắp tới" : "Đã kết thúc", current ? "success" : "")}</div>
-      <p class="muted text-small">${dateLabel(a.start)} → ${a.end ? dateLabel(a.end) : "Không giới hạn"}</p>
-      ${a.note ? `<p class="record-text">${esc(a.note)}</p>` : ""}`,
-    (canTransfer ? button("Điều chuyển", "transfer", { id: row.id }, "secondary compact") : "") + editActions(row));
+  const people = new Map();
+  for (const row of dateSorted(rows)) {
+    const person = row.data.person_id;
+    if (!people.has(person)) people.set(person, []);
+    people.get(person).push(row);
+  }
+  return list([...people].map(([person, assignments]) => {
+    if (assignments.length === 1) return assignmentRow(assignments[0], personLink(person));
+    const first = assignments[0];
+    const phases = new Map();
+    for (const { data } of assignments) {
+      const phase = assignmentPhase(data);
+      phases.set(data.role, Math.min(phase, phases.get(data.role) ?? phase));
+    }
+    const tags = [...phases].sort((a, b) => a[1] - b[1]).map(([role, phase]) =>
+      badge(phase === 0 ? roles[role] : `${roles[role]} · ${assignmentPhases[phase]}`, phase === 0 ? "info" : "")).join("");
+    const samePeriod = assignments.every(({ data }) => data.start === first.data.start && data.end === first.data.end);
+    return listRow(`<div class="status-line"><h3>${personLink(person)}</h3>${tags}</div>
+      <details class="assignment-details"><summary>Chi tiết phân công</summary>
+        ${list(assignments.map((row) => assignmentRow(row)))}</details>`,
+    samePeriod ? button("Sửa", "edit", { id: first.id }, "secondary compact") : "");
   }));
 }
 
 function projectTeam(id) {
   const rows = relevant(id, "assignment");
-  return panel("Phân công nhân sự", assignmentList(rows, true), newIn("assignment", id, "+ Phân công"),
+  return panel("Phân công nhân sự", projectAssignmentList(rows), newIn("assignment", id, "+ Phân công"),
     `${countLabel(new Set(rows.map((row) => row.data.person_id)).size)} nhân sự trong danh sách phân công`);
 }
 
@@ -559,7 +614,7 @@ function detailPerson(row) {
   return '<div class="link-breadcrumbs"><a href="#/people">Nhân sự</a></div>' +
     heading(data.name, data.email, editActions(row) + button("Xóa hẳn", "purge-person", { id }, "danger compact")) +
     panel("Ghi chú", section(`<p class="record-text">${text(data.note)}</p>`)) +
-    panel("Phân công hiện tại và trước đây", assignmentList(assignments, false),
+    panel("Phân công hiện tại và trước đây", assignmentList(assignments),
       button("+ Phân công", "edit", { kind: "assignment", person: id }, "primary")) +
     panel("Đánh giá nhân sự", reviewList(reviews, true),
       button("+ Đánh giá", "edit", { kind: "review", type: "person", person: id }, "primary")) +
@@ -900,7 +955,7 @@ function confirmProjectMove(id, parentId) {
   openDialog("Đổi dự án cha", `<p>Chuyển <strong>${esc(project.data.name)}</strong> ${destination}?</p>`, async () => {
       const data = { ...project.data, parent_id: parentId };
       await api("save", { revision, id, kind: "project", data });
-      collapsedProjects.delete(parentId);
+      if (parentId) expandedProjects.add(parentId);
       return { message: "Đã đổi dự án cha.", refresh: true, highlight: id };
     }, "Xác nhận");
 }
@@ -1039,7 +1094,7 @@ function recordForm(args) {
         if (!row && !data.roles.length) throw new Error("Hãy chọn ít nhất một vai trò.");
       }
       const result = await api("save", { revision, kind, id: row?.id, data });
-      if (!row && kind === "project" && data.parent_id) collapsedProjects.delete(data.parent_id);
+      if (!row && kind === "project" && data.parent_id) expandedProjects.add(data.parent_id);
       return { message: result.event ? "Đã lưu thay đổi." : "Nội dung đã được lưu.", refresh: true,
         highlight: kind === "project" && result.event ? result.record.id : null };
     });
