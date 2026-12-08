@@ -222,6 +222,11 @@ progress::-moz-progress-bar { background: #6357e7; border-radius: 9px; }
 .milestone-today { position: absolute; top: -9px; height: 21px; border-left: 1px dashed #66728d; }
 .workload-formula { margin-top: 7px; font-size: .88rem; }
 .workload-formula summary { cursor: pointer; color: var(--primary); }
+.workload-formula p { margin-top: 5px; }
+.project-load-options { display: flex; flex-wrap: wrap; gap: 7px; }
+.project-load-options label { gap: 5px; border: 1px solid transparent; cursor: pointer; }
+.project-load-options label:has(:checked) { border-color: currentColor; }
+.project-load-options input { accent-color: currentColor; width: auto; margin: 0; }
 .diff { padding: 10px 0 0; }
 .diff dl { display: grid; grid-template-columns: minmax(96px, .37fr) minmax(0, 1fr) minmax(0, 1fr); gap: 5px 10px; margin: 5px 0 13px; font-size: .85rem; }
 .diff dt, .diff dd { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
@@ -241,7 +246,7 @@ progress::-moz-progress-bar { background: #6357e7; border-radius: 9px; }
 .role-options + .help { margin-top: 6px; }
 .check { display: flex; align-items: center; gap: 8px; font-weight: 550; }
 .check input { width: 17px; height: 17px; accent-color: var(--primary); flex: 0 0 auto; }
-input:not([type=checkbox]), select, textarea { width: 100%; min-height: 39px; border: 1px solid #d5ddec; background: white; color: var(--text); border-radius: 8px; padding: 8px 10px; font-size: .94rem; }
+input:not([type=checkbox], [type=radio]), select, textarea { width: 100%; min-height: 39px; border: 1px solid #d5ddec; background: white; color: var(--text); border-radius: 8px; padding: 8px 10px; font-size: .94rem; }
 select { appearance: none; background: linear-gradient(45deg, transparent 50%, #52617a 50%) calc(100% - 15px) 53% / 5px 5px no-repeat, linear-gradient(135deg, #52617a 50%, transparent 50%) calc(100% - 10px) 53% / 5px 5px no-repeat, white; padding-right: 24px; }
 @supports (appearance: base-select) {
   .project-status-picker, .project-status-picker::picker(select) { appearance: base-select; }

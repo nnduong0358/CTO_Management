@@ -94,8 +94,7 @@ class WorkspaceTest(unittest.TestCase):
             partial = self.store.view()["portfolio"]
             self.assertNotIn(folder["id"], partial["leaf_projects"])
             self.assertEqual(partial["people"][person["id"]],
-                             {"projects": sorted([busy["id"], unknown["id"]]), "score": 3,
-                              "missing": 1, "label": "Chưa đủ dữ liệu"})
+                             {"projects": sorted([busy["id"], unknown["id"]]), "score": 4, "label": "Cao"})
             self.save("project", unknown["id"], **{**unknown["data"], "load": 1, "status": "unofficial_operation"})
             self.assertEqual(self.store.view()["portfolio"]["people"][person["id"]]["label"], "Cao")
             self.save("project", busy["id"], **{**busy["data"], "load": 4})
@@ -116,6 +115,43 @@ class WorkspaceTest(unittest.TestCase):
             self.assertNotIn("Thư mục", project_sheet)
             self.assertNotIn('r="G2"', project_sheet)
         self.assertEqual(validate_snapshot(self.store.export())[0][person["id"]]["data"]["address"], "Hà Nội")
+
+    def test_workload_settings_apply_to_legacy_defaults_and_can_be_undone(self):
+        source, _, person, _ = self.transfer_setup()
+        spare = self.save("person", name="Linh", email="", note="")["record"]
+        self.assertIsNone(source["data"]["load"])
+        portfolio = self.store.view()["portfolio"]
+        self.assertEqual(portfolio["people"][person["id"]], {"projects": [source["id"]], "score": 1, "label": "Thấp"})
+        self.assertEqual(portfolio["people"][spare["id"]], {"projects": [], "score": 0, "label": "Thấp"})
+
+        data = d.DEFAULT_WORKLOAD_SETTINGS | {
+            "low_points": 2, "medium_points": 3, "high_points": 5, "very_high_points": 8,
+            "medium_from": 2, "high_from": 6, "overload_from": 10,
+        }
+        for invalid in [{"medium_points": 2}, {"overload_from": 4}, {"low_points": 0}, {"medium_from": True}]:
+            with self.assertRaises(d.DomainError):
+                self.save("workload_settings", **(data | invalid))
+        result = self.save("workload_settings", **data)
+        with self.assertRaisesRegex(d.DomainError, "chỉ có một công thức"):
+            self.save("workload_settings", **data)
+
+        view = Store(self.store.filename).view()
+        self.assertEqual(view["portfolio"]["workload_settings"]["current"], data)
+        self.assertEqual(view["portfolio"]["people"][person["id"]]["label"], "Trung")
+        workbook = report(view, "people", [], include_children=False, person_id=person["id"])
+        with ZipFile(io.BytesIO(workbook)) as book:
+            roster = book.read("xl/worksheets/sheet1.xml").decode()
+            self.assertIn('<c r="H2"><v>2</v></c>', roster)
+            self.assertIn("Trung", roster)
+        validate_snapshot(self.store.export())
+
+        updated = self.save("workload_settings", result["record"]["id"], **(data | {"medium_from": 3}))
+        self.assertEqual(self.store.view()["portfolio"]["people"][person["id"]]["label"], "Thấp")
+        self.store.undo(updated["event"]["id"], self.revision)
+        self.assertEqual(self.store.view()["portfolio"]["workload_settings"]["current"], data)
+        self.store.undo(result["event"]["id"], self.revision)
+        self.assertEqual(self.store.view()["portfolio"], portfolio)
+        validate_snapshot(self.store.export())
 
     def test_deadline_and_progress_survive_project_status_changes(self):
         draft = self.project("Dự án chuẩn bị")

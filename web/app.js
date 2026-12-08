@@ -10,6 +10,7 @@ const previewTooltip = $("#project-preview-tooltip");
 const labels = {
   project: "Dự án", person: "Nhân sự", goal: "Mục tiêu", assignment: "Phân công",
   risk: "Rủi ro", review: "Đánh giá", milestone: "Cột mốc", inherited_progress: "Tiến độ kế thừa",
+  workload_settings: "Công thức độ bận",
 };
 const states = {
   planned: "Lên kế hoạch", active: "Đang thực hiện",
@@ -23,7 +24,10 @@ const inactiveProjectStates = new Set(["stopped", "server_removed"]);
 const projectStages = Object.keys(states);
 const scheduledProjectStates = new Set(projectStages.slice(0, projectStages.indexOf("operating")));
 const projectLoads = { 1: "Thấp", 2: "Trung", 3: "Cao", 4: "Rất cao" };
-const workloadFormula = "Điểm mỗi dự án là Thấp = 1, Trung = 2, Cao = 3, Rất cao = 4. Cộng điểm mỗi dự án một lần, kể cả khi có nhiều vai trò. Tổng 1 điểm là Thấp, 2 điểm là Trung, 3–4 điểm là Cao, từ 5 điểm là Quá tải.";
+const defaultProjectLoad = 1;
+const workloadTones = { "Thấp": "success", "Trung": "info", "Cao": "warn", "Rất cao": "high", "Quá tải": "high" };
+const workloadPointLabels = { low_points: "Thấp", medium_points: "Trung", high_points: "Cao", very_high_points: "Rất cao" };
+const workloadThresholdFields = ["medium_from", "high_from", "overload_from"];
 const roles = { backend: "Dev Backend", frontend: "Dev Frontend", tester: "Tester", si: "SI", manager: "Manager", other: "Khác" };
 const goalTypes = { delivery: "Mục tiêu dự án", technical: "Mục tiêu kỹ thuật" };
 const riskStates = { open: "Đang theo dõi", mitigating: "Đang xử lý", resolved: "Đã xử lý" };
@@ -37,6 +41,9 @@ const fieldNames = {
   mitigation: "Phương án xử lý", email: "Email", phone: "Số điện thoại", address: "Địa chỉ", load: "Độ bận dự án",
   source_id: "Mục gốc", gitlab_url: "Link GitLab", pinned: "Ghim dự án",
   deadline: "Deadline", deadline_note: "Nội dung Deadline",
+  low_points: "Điểm dự án mức Thấp", medium_points: "Điểm dự án mức Trung",
+  high_points: "Điểm dự án mức Cao", very_high_points: "Điểm dự án mức Rất cao",
+  medium_from: "Ngưỡng Trung", high_from: "Ngưỡng Cao", overload_from: "Ngưỡng Quá tải",
 };
 const titles = { home: "Tổng quan", projects: "Dự án", people: "Nhân sự", log: "Log",
   reports: "Báo cáo Excel", backup: "Sao lưu & dữ liệu" };
@@ -140,7 +147,7 @@ async function api(path, data, download = false) {
 
 async function refresh() {
   const snapshot = await api("state");
-  if (snapshot.schema_version !== 8) throw new Error(restartMessage);
+  if (snapshot.schema_version !== 9) throw new Error(restartMessage);
   state = snapshot;
   leafProjects = new Set(snapshot.portfolio.leaf_projects);
   byId = new Map(state.records.map((row) => [row.id, row]));
@@ -253,7 +260,7 @@ function tree(rows, { root = null, match = () => true, maxDepth = Infinity, mana
             ${row.data.deadline_note ? `<p class="record-text muted deadline-note">${esc(row.data.deadline_note)}</p>` : ""}</div>`}
         </div></div>
         <div>${statusBadge(row.data.status)}</div><div>${progress(percent)}
-          ${leafProjects.has(row.id) ? `<small class="muted project-load">Độ bận · ${projectLoads[row.data.load] ?? "Chưa đánh giá"}</small>` : ""}</div>
+          ${leafProjects.has(row.id) ? `<small class="muted project-load">Độ bận · ${projectLoads[row.data.load ?? defaultProjectLoad]}</small>` : ""}</div>
         ${readOnly ? "" : projectControls(row, manage)}
       </div>${subtree}</li>`;
     }).join("")}</ul>`;
@@ -468,7 +475,7 @@ function projectOverview(row, readOnly = false) {
     ${panel("Dự án con", statusCounts(projectCountsByStatus(descendants)) +
       (children.length ? tree(grouped.project, { root: id, manage: !readOnly, readOnly }) : empty("Chưa có dự án con")),
       readOnly ? "" : button("+ Dự án con", "edit", { kind: "project", project: id }), `${descendants.length} dự án trong nhánh`)}
-  </div>${folder ? "" : `<div>${panel("Theo dõi dự án", section(`<div class="summary-block"><h3>Độ bận dự án</h3><p>${projectLoads[row.data.load] ?? "Chưa đánh giá"}</p></div>
+  </div>${folder ? "" : `<div>${panel("Theo dõi dự án", section(`<div class="summary-block"><h3>Độ bận dự án</h3><p>${projectLoads[row.data.load ?? defaultProjectLoad]}</p></div>
       <div class="summary-block"><a href="#/projects/${id}/team">Nhân sự đang phân công</a><p>${metrics.personCount}</p></div>
       <div class="summary-block"><a href="#/projects/${id}/risks">Rủi ro cao chưa xử lý xong</a><p>${metrics.riskCount}</p></div>
       <div class="summary-block"><a href="#/projects/${id}/reviews">Đánh giá dự án gần nhất</a><p>${review ? `${review.data.score}/5 · ${dateLabel(review.data.date)}` : "Chưa có đánh giá"}</p></div>`))}</div>`}</div>`;
@@ -582,10 +589,10 @@ function assignmentDescription(a) {
     ${a.note ? `<p class="record-text">${esc(a.note)}</p>` : ""}`;
 }
 
-function assignmentRow(row, title = "") {
+function assignmentRow(row, title = "", workload = "") {
   const a = row.data;
   const phase = assignmentPhase(a);
-  return listRow(`<div class="status-line">${title ? `<h3>${title}</h3>` : ""}
+  return listRow(`<div class="status-line">${title ? `<h3>${title}</h3>` : ""}${workload}
     ${badge(roles[a.role], "info")}${badge(assignmentPhases[phase], phase === 0 ? "success" : "")}</div>
     ${assignmentDescription(a)}`, assignmentActions(row));
 }
@@ -604,7 +611,8 @@ function projectAssignmentList(rows) {
     people.get(person).push(row);
   }
   return list([...people].map(([person, assignments]) => {
-    if (assignments.length === 1) return assignmentRow(assignments[0], personLink(person));
+    const workload = personWorkloadBadge(person);
+    if (assignments.length === 1) return assignmentRow(assignments[0], personLink(person), workload);
     const first = assignments[0];
     const phases = new Map();
     for (const { data } of assignments) {
@@ -614,7 +622,7 @@ function projectAssignmentList(rows) {
     const tags = [...phases].sort((a, b) => a[1] - b[1]).map(([role, phase]) =>
       badge(phase === 0 ? roles[role] : `${roles[role]} · ${assignmentPhases[phase]}`, phase === 0 ? "info" : "")).join("");
     const samePeriod = assignments.every(({ data }) => data.start === first.data.start && data.end === first.data.end);
-    return listRow(`<div class="status-line"><h3>${personLink(person)}</h3>${tags}</div>
+    return listRow(`<div class="status-line"><h3>${personLink(person)}</h3>${workload}${tags}</div>
       <details class="assignment-details"><summary>Chi tiết phân công</summary>
         ${list(assignments.map((row) => assignmentRow(row)))}</details>`,
     samePeriod ? button("Sửa", "edit", { id: first.id }, "secondary compact") : "");
@@ -697,26 +705,31 @@ function projectLog(id) {
   return panel("Thay đổi quan trọng", timeline(events), `<a href="#/log/${id}">Xem mục hoàn tác</a>`, countLabel(events.length));
 }
 
-function personWorkload(id) {
-  return state.portfolio.people[id] ?? { projects: [], score: 0, missing: 0, label: "Chưa tham gia dự án" };
+function personWorkloadBadge(id) {
+  const { label } = state.portfolio.people[id];
+  return badge(label, `person-workload ${workloadTones[label]}`);
 }
 
-function workloadLabel(load) {
-  if (!load.projects.length) return load.label;
-  if (!load.missing) return `${load.label} · ${load.score} điểm`;
-  return `${load.label} · ${load.score} điểm đã ghi nhận · ${load.missing} dự án chưa đánh giá`;
+function workloadFormula() {
+  const { current } = state.portfolio.workload_settings;
+  const pointText = Object.entries(workloadPointLabels).map(([key, label]) => `${label} = ${current[key]}`).join(", ");
+  const range = (first, last) => first === last ? `${first}` : `${first}–${last}`;
+  return `<p>Điểm theo mức dự án · ${pointText}.</p>
+    <p>Cộng điểm các dự án lá đang mở có phân công đang hiệu lực, mỗi dự án một lần dù có nhiều vai trò.</p>
+    <p>Xếp loại theo tổng điểm · Thấp ${range(0, current.medium_from - 1)}, Trung ${range(current.medium_from, current.high_from - 1)},
+      Cao ${range(current.high_from, current.overload_from - 1)}, Quá tải từ ${current.overload_from}.</p>`;
 }
 
 function peoplePage() {
   const rows = sorted(grouped.person);
   return heading("Nhân sự", "Danh bạ, phân công theo dự án và kết quả đánh giá.",
-    button("+ Nhân sự", "edit", { kind: "person" }, "primary")) +
+    button("Sửa công thức", "edit-workload") + button("+ Nhân sự", "edit", { kind: "person" }, "primary")) +
     panel("Danh bạ nhân sự", rows.length ? list(rows.map((row) => {
       const initials = row.data.name.split(/\s+/).slice(-2).map((part) => part[0]).join("").toLocaleUpperCase("vi");
-      const load = personWorkload(row.id);
+      const load = state.portfolio.people[row.id];
       return listRow(`<div class="person-row"><span class="avatar" aria-hidden="true">${esc(initials)}</span>
-        <div><h3>${personLink(row.id)}</h3><p class="muted text-small">${esc(row.data.email || "Chưa có email")} ·
-        ${load.projects.length} dự án đang tham gia</p><p class="text-small">${esc(workloadLabel(load))}</p></div></div>`,
+        <div><div class="status-line"><h3>${personLink(row.id)}</h3>${personWorkloadBadge(row.id)}</div>
+        <p class="muted text-small">${esc(row.data.email || "Chưa có email")} · ${load.projects.length} dự án đang tham gia</p></div></div>`,
       `<a class="button secondary compact" href="#/people/${row.id}">Xem hồ sơ</a>`);
     })) : empty("Danh bạ đang trống", "Thêm nhân sự để phân công theo vai trò và thời gian."), "", `${rows.length} hồ sơ nhân sự`);
 }
@@ -724,20 +737,21 @@ function peoplePage() {
 function detailPerson(row) {
   const data = row.data;
   const id = row.id;
-  const load = personWorkload(id);
+  const load = state.portfolio.people[id];
   const assignments = grouped.assignment.filter((a) => a.data.person_id === id);
   const reviews = grouped.review.filter((r) => r.data.person_id === id);
   const events = state.events.filter((event) => importantEvent(event) &&
     event.changes.some(({ before, after }) => [before, after]
       .some((item) => item && (item.data.person_id === id || item.data.owner_id === id))));
   return '<div class="link-breadcrumbs"><a href="#/people">Nhân sự</a></div>' +
-    heading(data.name, data.email, editActions(row) + button("Xóa hẳn", "purge-person", { id }, "danger compact")) +
+    heading(data.name, data.email, editActions(row) + button("Xóa hẳn", "purge-person", { id }, "danger compact"),
+      false, personWorkloadBadge(id)) +
     panel("Thông tin liên hệ", section(`<div class="stack"><p>Số điện thoại · ${text(data.phone)}</p>
       <p class="record-text">Địa chỉ · ${text(data.address)}</p></div>`)) +
-    panel("Độ bận nhân sự", section(`<h3>${esc(workloadLabel(load))}</h3>
+    panel("Độ bận nhân sự", section(`<h3>${load.score} điểm</h3>
       <p>${load.projects.length} dự án đang tham gia</p>
-      <details class="workload-formula"><summary>Cách tính</summary><p>${workloadFormula}</p>
-      <p>Chỉ tính dự án lá đang mở và phân công đang hiệu lực. Nếu còn dự án chưa đánh giá, điểm hiển thị là phần đã ghi nhận.</p></details>`)) +
+      <details class="workload-formula"><summary>Cách tính</summary>${workloadFormula()}</details>`),
+      button("Sửa công thức", "edit-workload", {}, "secondary compact")) +
     panel("Ghi chú", section(`<p class="record-text">${text(data.note)}</p>`)) +
     panel("Phân công hiện tại và trước đây", assignmentList(assignments),
       button("+ Phân công", "edit", { kind: "assignment", person: id }, "primary")) +
@@ -764,6 +778,7 @@ function importantEvent(event) {
       case "project":
         return addedOrRemoved || previous.status !== current.status || previous.parent_id !== current.parent_id || reachedDone;
       case "milestone":
+      case "workload_settings":
         return true;
       case "goal":
         return addedOrRemoved || reachedDone || previous.due !== current.due;
@@ -781,7 +796,7 @@ function importantEvent(event) {
 
 function displayValue(key, row) {
   const value = row?.data[key];
-  if (key === "load") return projectLoads[value] ?? "Chưa đánh giá";
+  if (key === "load" && row) return projectLoads[value ?? defaultProjectLoad];
   if (value === null || value === undefined || value === "") return "—";
   if (key.endsWith("_id")) return name(value);
   if (key === "role") return roles[value];
@@ -1056,7 +1071,7 @@ function quickEditProject(id) {
       ${textarea("Ghi chú", "note", project.data.note, 10000)}
     </div>`, async (form) => {
       const data = { ...project.data, name: formValue(form, "name"), purpose: form.get("purpose"),
-        note: form.get("note"), status: formValue(form, "status"), load: projectLoadValue(form),
+        note: form.get("note"), status: formValue(form, "status"), load: Number(form.get("load")),
         ...projectScheduleValues(form, project.data) };
       const result = await api("save", { revision, id, kind: "project", data });
       return { message: "Đã lưu thông tin dự án.", refresh: true, highlight: result.event ? id : null };
@@ -1143,12 +1158,29 @@ function projectScheduleValues(form, previous) {
 }
 
 function projectLoadField(data) {
-  return select("Độ bận dự án", "load", projectLoads, data.load, "Chưa đánh giá");
+  const current = data.load ?? defaultProjectLoad;
+  return `<fieldset class="wide"><legend>Độ bận dự án</legend><div class="project-load-options">
+    ${Object.entries(projectLoads).map(([level, label]) => `<label class="pill ${workloadTones[label]}">
+      <input type="radio" name="load" value="${level}"${Number(level) === current ? " checked" : ""} required>${label}</label>`).join("")}
+  </div></fieldset>`;
 }
 
-function projectLoadValue(form) {
-  const value = formValue(form, "load");
-  return value === "" ? null : Number(value);
+function editWorkloadSettings() {
+  const { id, current } = state.portfolio.workload_settings;
+  const revision = state.revision;
+  const fields = (keys) => keys.map((key) => input(fieldNames[key], key, current[key],
+    { type: "number", min: 1, max: 2147483647, step: 1, required: true })).join("");
+  openDialog("Sửa công thức độ bận", `<div class="form-stack">
+    <p>Mỗi dự án đang tham gia đóng góp điểm theo mức độ bận. Ứng dụng cộng điểm rồi xếp loại theo ngưỡng bên dưới.</p>
+    <fieldset><legend>Điểm theo mức dự án</legend><div class="form-grid">${fields(Object.keys(workloadPointLabels))}</div></fieldset>
+    <fieldset><legend>Điểm tối thiểu để đạt từng mức nhân sự</legend><div class="form-grid">${fields(workloadThresholdFields)}</div>
+      <p class="help">Dưới ngưỡng Trung được xếp mức Thấp.</p></fieldset>
+    <div>${button("Khôi phục giá trị mặc định", "reset-workload-fields", {}, "secondary compact")}</div>
+  </div>`, async (form) => {
+    const data = Object.fromEntries(Object.keys(current).map((key) => [key, Number(formValue(form, key))]));
+    await api("save", { revision, id, kind: "workload_settings", data });
+    return { message: "Đã lưu công thức độ bận.", refresh: true };
+  });
 }
 
 function searchableName(value) {
@@ -1239,7 +1271,7 @@ function recordForm(args) {
       if (kind === "project") {
         data.note = form.get("note");
         data.purpose = form.get("purpose");
-        data.load = projectLoadValue(form);
+        data.load = Number(form.get("load"));
         Object.assign(data, projectScheduleValues(form, d));
       }
       if (kind === "person") data.address = form.get("address");
@@ -1387,6 +1419,12 @@ const commands = {
   cancel: () => requestEditorClose(),
   edit: recordForm,
   "quick-edit-project": ({ id }) => quickEditProject(id),
+  "edit-workload": editWorkloadSettings,
+  "reset-workload-fields": () => {
+    for (const [key, value] of Object.entries(state.portfolio.workload_settings.defaults)) {
+      dialogForm.elements.namedItem(key).value = value;
+    }
+  },
   "pin-project": ({ id }) => toggleProjectPin(id),
   "preview-project": ({ id }) => showProjectPreview(id),
   "record-action": ({ id, action }) => confirmRecord(id, action),

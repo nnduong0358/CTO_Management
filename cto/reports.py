@@ -159,7 +159,7 @@ def report(view, scope, requested, include_children, person_id=None):
             rows.append([display_paths[key], name(data["parent_id"]), data["purpose"], data["note"],
                          d.PROJECT_STATES[data["status"]], progress,
                          *metrics, latest.get("score") if leaf else None, latest.get("date") if leaf else None,
-                         data["gitlab_url"], d.PROJECT_LOADS.get(data["load"], "Chưa đánh giá") if leaf else None,
+                         data["gitlab_url"], d.PROJECT_LOADS[data["load"] or d.DEFAULT_PROJECT_LOAD] if leaf else None,
                          data["deadline"] if scheduled else None, data["deadline_note"] if scheduled else None])
         sheets.append(("Dự án", rows, (6,)))
         details = [
@@ -188,14 +188,14 @@ def report(view, scope, requested, include_children, person_id=None):
         (r["data"]["type"] == "project" and scope != "people") or r["data"]["person_id"] in people)]
     if scope in {"people", "all"}:
         roster = [["Nhân sự", "Email", "Dự án hiện tại", "Đánh giá mới nhất (1–5)", "Ngày đánh giá", "Ghi chú",
-                   "Số dự án đang tham gia", "Điểm bận đã ghi nhận", "Độ bận", "Dự án chưa đánh giá độ bận"]]
+                   "Số dự án đang tham gia", "Điểm độ bận", "Độ bận"]]
         for key in sorted(people, key=lambda item: name(item).casefold()):
-            load = stats["people"].get(key, {"projects": [], "score": 0, "missing": 0, "label": "Chưa tham gia dự án"})
+            load = stats["people"][key]
             current = sorted(display_paths[project] for project in load["projects"])
             latest = max((r for r in reversed(reviews) if r["person_id"] == key), key=lambda item: item["date"], default={})
             data = records[key]["data"]
             roster.append([data["name"], data["email"], ", ".join(current), latest.get("score"), latest.get("date"), data["note"],
-                           len(current), load["score"], load["label"], load["missing"]])
+                           len(current), load["score"], load["label"]])
         sheets.append(("Nhân sự", roster, ()))
     assignment_rows = [["Dự án", "Nhân sự", "Vai trò", "Bắt đầu", "Kết thúc", "Hiệu lực", "Ghi chú"]]
     assignment_rows.extend([display_paths[a["project_id"]], name(a["person_id"]), d.ROLES[a["role"]], a["start"],

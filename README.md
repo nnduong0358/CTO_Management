@@ -32,16 +32,20 @@ Trong cùng một nhánh, dự án ghim nằm đầu danh sách. Trong từng nh
 
 ## Cách tính độ bận
 
-Đặt độ bận thủ công theo lượng yêu cầu, lỗi và đầu việc đang xử lý của dự án. Điểm dự án gồm **Thấp = 1**, **Trung = 2**, **Cao = 3** và **Rất cao = 4**. Điểm nhân sự là tổng điểm các dự án lá đang mở có phân công đang hiệu lực. Mỗi dự án tính một lần dù nhân sự giữ nhiều vai trò.
+Chọn độ bận dự án bằng một trong bốn nhãn màu trong biểu mẫu tạo, sửa hoặc sửa nhanh. Dự án chưa được chọn mức được tính là **Thấp**. Nên đặt mức theo lượng yêu cầu, lỗi và đầu việc đang xử lý. Điểm mặc định theo mức dự án là **Thấp = 1**, **Trung = 2**, **Cao = 3** và **Rất cao = 4**.
 
-| Tổng điểm | Độ bận nhân sự |
+Điểm nhân sự là tổng điểm các dự án lá đang mở có phân công đang hiệu lực. Mỗi dự án tính một lần dù nhân sự giữ nhiều vai trò. Nhãn độ bận hiện cạnh tên ở danh bạ, hồ sơ và danh sách phân công dự án.
+
+| Tổng điểm theo công thức mặc định | Độ bận nhân sự |
 | --- | --- |
-| 1 | Thấp |
+| 0–1 | Thấp |
 | 2 | Trung |
 | 3–4 | Cao |
 | Từ 5 | Quá tải |
 
-Ví dụ, một người có hai vai trò ở dự án mức Cao và một vai trò ở dự án mức Trung có điểm **3 + 2 = 5**, mức **Quá tải**. Nếu có dự án chưa đánh giá, ứng dụng hiện **Chưa đủ dữ liệu**, điểm đã ghi nhận và số dự án còn thiếu. Hồ sơ chưa có phân công đang hiệu lực ở dự án lá đang mở hiển thị **Chưa tham gia dự án**. Báo cáo Excel dùng cùng công thức.
+Ví dụ, một người có hai vai trò ở dự án mức Cao và một vai trò ở dự án mức Trung có điểm **3 + 2 = 5**, mức **Quá tải**. Người chưa tham gia dự án nào có 0 điểm, mức **Thấp**.
+
+Mở **Nhân sự → Sửa công thức** để điều chỉnh điểm của bốn mức dự án và ngưỡng tối thiểu của các mức **Trung**, **Cao**, **Quá tải**. Điểm dự án và ngưỡng nhân sự phải tăng dần theo từng mức. Công thức đã lưu được áp dụng ngay cho cả không gian làm việc và báo cáo Excel. Mở **Cách tính** trong hồ sơ để xem công thức đang dùng. Trong biểu mẫu, chọn **Khôi phục giá trị mặc định** rồi bấm **Lưu** để áp dụng lại công thức ban đầu. Thay đổi công thức có trong **Log** và được đưa vào bản sao lưu JSON.
 
 ## Dữ liệu, nhập và sao lưu
 
@@ -63,8 +67,8 @@ Dùng `--data-dir /duong/dan` để chọn vị trí khác. Màn hình **Sao lư
 ## Quy chuẩn phiên bản dữ liệu
 
 - SQLite dùng `PRAGMA user_version`. Các bảng gồm `records` theo UUID, `events` theo thứ tự ghi và `metadata` cho phiên bản làm việc. Mỗi lần lưu cập nhật dữ liệu và nhật ký hoàn tác trong cùng giao dịch. Phiên bản làm việc thay đổi sau mỗi lần ghi để phát hiện biểu mẫu cũ giữa các cửa sổ.
-- Tệp trao đổi có `format: "cto-workspace"`, `schema_version: 8`, `exported_at`, `records` và `events`. Một bản ghi có `id`, `kind`, `data` và `deleted`. Mỗi sự kiện có `id`, `at`, `action`, `undo_of` và danh sách cặp `before`/`after`. Các trường nghiệp vụ được định nghĩa trong `cto/domain.py`. Ngày nghiệp vụ dùng `YYYY-MM-DD`. Dấu thời gian dùng ISO 8601 có múi giờ.
-- SQLite và tệp JSON phiên bản 1–7 được chuyển tự động sang phiên bản 8. Các trường deadline mới để trống. Độ bận cũ chuyển theo thứ tự mức. **Không bận**, **Thấp**, **Vừa**, **Cao** lần lượt thành **Thấp**, **Trung**, **Cao**, **Rất cao**. Mục chưa đánh giá tiếp tục để trống. Trạng thái cũ **Đang hoạt động nhưng chưa vận hành**, **Đang hoạt động**, **Tạm dừng** và **Đã đóng** lần lượt đổi nhãn thành **Đã làm xong, đợi vận hành**, **Đang vận hành**, **Tắt server, ngưng vận hành** và **Đã backup và xóa server**. Trạng thái ghim và link GitLab đang có được giữ lại. Với dữ liệu phiên bản 1, tiến độ dự án bắt đầu ở 0%, rủi ro đã xử lý bắt đầu ở 100% và các rủi ro còn lại bắt đầu ở 0%. Bản nhập được đối chiếu với nhật ký đã phát lại trước khi ghi đè.
+- Tệp trao đổi có `format: "cto-workspace"`, `schema_version: 9`, `exported_at`, `records` và `events`. Một bản ghi có `id`, `kind`, `data` và `deleted`. Mỗi sự kiện có `id`, `at`, `action`, `undo_of` và danh sách cặp `before`/`after`. Các trường nghiệp vụ được định nghĩa trong `cto/domain.py`. Ngày nghiệp vụ dùng `YYYY-MM-DD`. Dấu thời gian dùng ISO 8601 có múi giờ.
+- SQLite và tệp JSON phiên bản 1–8 được chuyển tự động sang phiên bản 9. Dữ liệu trước phiên bản 8 bắt đầu với deadline trống. Các mức **Không bận**, **Thấp**, **Vừa**, **Cao** của thang cũ lần lượt được chuyển thành **Thấp**, **Trung**, **Cao**, **Rất cao**. Dự án chưa đánh giá được tính ở mức **Thấp**. Trạng thái cũ **Đang hoạt động nhưng chưa vận hành**, **Đang hoạt động**, **Tạm dừng** và **Đã đóng** lần lượt đổi nhãn thành **Đã làm xong, đợi vận hành**, **Đang vận hành**, **Tắt server, ngưng vận hành** và **Đã backup và xóa server**. Trạng thái ghim và link GitLab đang có được giữ lại. Với dữ liệu phiên bản 1, tiến độ dự án bắt đầu ở 0%, rủi ro đã xử lý bắt đầu ở 100% và các rủi ro còn lại bắt đầu ở 0%. Bản nhập được đối chiếu với nhật ký đã phát lại trước khi ghi đè.
 
 ## Kiểm thử và quản lý mã nguồn
 

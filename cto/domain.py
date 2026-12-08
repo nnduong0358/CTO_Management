@@ -5,7 +5,7 @@ from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 FORMAT = "cto-workspace"
-VERSION = 8
+VERSION = 9
 
 ROLES = {
     "backend": "Dev Backend", "frontend": "Dev Frontend", "tester": "Tester",
@@ -28,14 +28,20 @@ _PROJECT_STAGE_ORDER = tuple(PROJECT_STATES)
 SCHEDULED_PROJECT_STATES = frozenset(_PROJECT_STAGE_ORDER[:_PROJECT_STAGE_ORDER.index("operating")])
 LEGACY_PROJECT_STATES = {"pre_operating": "awaiting_operation", "hold": "stopped", "closed": "server_removed"}
 PROJECT_LOADS = {1: "Thấp", 2: "Trung", 3: "Cao", 4: "Rất cao"}
-PERSON_LOADS = {1: "Thấp", 2: "Trung", 3: "Cao", 4: "Cao"}
+DEFAULT_PROJECT_LOAD = 1
+WORKLOAD_POINTS = {1: "low_points", 2: "medium_points", 3: "high_points", 4: "very_high_points"}
+WORKLOAD_THRESHOLDS = {"Trung": "medium_from", "Cao": "high_from", "Quá tải": "overload_from"}
+DEFAULT_WORKLOAD_SETTINGS = {
+    "low_points": 1, "medium_points": 2, "high_points": 3, "very_high_points": 4,
+    "medium_from": 2, "high_from": 3, "overload_from": 5,
+}
 GOAL_TYPES = {"delivery": "Mục tiêu dự án", "technical": "Mục tiêu kỹ thuật"}
 RISK_STATES = {"open": "Đang theo dõi", "mitigating": "Đang xử lý", "resolved": "Đã xử lý"}
 REVIEW_TYPES = {"project": "Dự án", "person": "Nhân sự"}
 KINDS = {
     "project": "Dự án", "person": "Nhân sự", "assignment": "Phân công",
     "goal": "Mục tiêu", "risk": "Rủi ro", "review": "Đánh giá", "milestone": "Cột mốc",
-    "inherited_progress": "Tiến độ kế thừa",
+    "inherited_progress": "Tiến độ kế thừa", "workload_settings": "Công thức độ bận",
 }
 
 
@@ -143,6 +149,7 @@ def project_load(value):
 TITLE = string("Tên", 180, True)
 NOTE = string("Ghi chú", 10000)
 PROGRESS = integer("Tiến độ", 0, 100)
+WORKLOAD_VALUE = integer("Điểm độ bận", 1, 2**31 - 1)
 FIELDS = {
     "project": {"name": TITLE, "purpose": string("Mục đích", 4000, preserve_format=True),
                 "note": string("Ghi chú", 10000, preserve_format=True), "status": choice("Trạng thái", PROJECT_STATES),
@@ -168,6 +175,7 @@ FIELDS = {
                "score": integer("Điểm", 1, 5), "note": string("Nhận xét", 10000, True)},
     "milestone": {"project_id": reference("Dự án", True), "name": TITLE,
                   "date": day("Ngày cột mốc", True), "note": NOTE},
+    "workload_settings": dict.fromkeys(DEFAULT_WORKLOAD_SETTINGS, WORKLOAD_VALUE),
 }
 
 
@@ -182,6 +190,12 @@ def normalize(kind, data):
         raise DomainError("Ngày kết thúc phân công phải sau ngày bắt đầu.")
     if kind == "review" and (normalized["type"] == "person") != bool(normalized["person_id"]):
         raise DomainError("Đối tượng đánh giá và nhân sự được chọn chưa khớp.")
+    if kind == "workload_settings":
+        for keys, label in [(WORKLOAD_POINTS.values(), "Điểm dự án"),
+                            (WORKLOAD_THRESHOLDS.values(), "Ngưỡng độ bận nhân sự")]:
+            values = [normalized[key] for key in keys]
+            if sorted(set(values)) != values:
+                raise DomainError(f"{label} phải tăng dần qua từng mức.")
     return normalized
 
 
@@ -192,6 +206,9 @@ def active_on(assignment, when):
 def portfolio_stats(records, when):
     projects = {row["id"]: row["data"] for row in records if row["kind"] == "project" and not row["deleted"]}
     leaves = projects.keys() - {project["parent_id"] for project in projects.values()}
+    settings = next((row for row in records if row["kind"] == "workload_settings" and not row["deleted"]), None)
+    values = settings["data"] if settings else DEFAULT_WORKLOAD_SETTINGS
+    points = {level: values[key] for level, key in WORKLOAD_POINTS.items()}
     participating = defaultdict(set)
     for row in records:
         if row["kind"] != "assignment" or row["deleted"]:
@@ -202,13 +219,16 @@ def portfolio_stats(records, when):
             participating[data["person_id"]].add(key)
 
     people = {}
-    for person, keys in participating.items():
-        loads = [projects[key]["load"] for key in keys]
-        score = sum(value for value in loads if value is not None)
-        missing = loads.count(None)
-        people[person] = {"projects": sorted(keys), "score": score, "missing": missing,
-                          "label": "Chưa đủ dữ liệu" if missing else PERSON_LOADS.get(score, "Quá tải")}
-    return {"leaf_projects": sorted(leaves), "people": people}
+    for row in records:
+        if row["kind"] != "person" or row["deleted"]:
+            continue
+        keys = participating[row["id"]]
+        score = sum(points[projects[key]["load"] or DEFAULT_PROJECT_LOAD] for key in keys)
+        label = next((label for label, key in reversed(WORKLOAD_THRESHOLDS.items()) if score >= values[key]), "Thấp")
+        people[row["id"]] = {"projects": sorted(keys), "score": score, "label": label}
+    return {"leaf_projects": sorted(leaves), "people": people, "workload_settings": {
+        "id": settings["id"] if settings else None, "current": values, "defaults": DEFAULT_WORKLOAD_SETTINGS,
+    }}
 
 
 def check_records(records):
@@ -222,6 +242,7 @@ def check_records(records):
     parents = {}
     assignments = {}
     overrides = set()
+    has_workload_settings = False
     for key, row in active.items():
         kind, data = row["kind"], row["data"]
         if kind == "project":
@@ -240,6 +261,10 @@ def check_records(records):
             if not origin or origin["kind"] not in {"goal", "risk"} or key in overrides:
                 raise DomainError("Tiến độ kế thừa trùng hoặc thiếu bản ghi gốc.")
             overrides.add(key)
+        elif kind == "workload_settings":
+            if has_workload_settings:
+                raise DomainError("Không gian làm việc chỉ có một công thức độ bận.", 409)
+            has_workload_settings = True
 
     checked = set()
     for key in parents:
