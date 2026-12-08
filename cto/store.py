@@ -183,11 +183,11 @@ class Store:
                     data = {key: current["data"][key] for key in ("gitlab_url", "pinned")} | data
                 row = {**current, "data": d.normalize(kind, data)}
                 action = "update"
-                if kind == "project" and current["data"]["status"] != row["data"]["status"]:
-                    if row["data"]["status"] == "closed":
-                        action = "close"
-                    elif current["data"]["status"] == "closed":
-                        action = "reopen"
+                if kind == "project":
+                    was_inactive = current["data"]["status"] in d.INACTIVE_PROJECT_STATES
+                    is_inactive = row["data"]["status"] in d.INACTIVE_PROJECT_STATES
+                    if was_inactive != is_inactive:
+                        action = "close" if is_inactive else "reopen"
             changes = [row]
             if kind == "project" and identifier is None and row["data"]["parent_id"]:
                 when = d.today()
@@ -217,13 +217,13 @@ class Store:
             row = self._find(records, identifier)
             if action == "delete":
                 if row["kind"] == "project":
-                    raise d.DomainError("Hãy đóng dự án để lưu lại dữ liệu dự án.")
+                    raise d.DomainError("Hãy đánh dấu ngưng vận hành để lưu lại dữ liệu dự án.")
                 changed = {**row, "deleted": True}
             elif row["kind"] == "project" and action in {"close", "reopen"}:
-                status = row["data"]["status"]
-                next_status = "closed" if action == "close" else "active"
-                if action == "reopen" and status != "closed":
+                inactive = row["data"]["status"] in d.INACTIVE_PROJECT_STATES
+                if inactive == (action == "close"):
                     return {"revision": self._revision(conn), "event": None}
+                next_status = "stopped" if action == "close" else "active"
                 changed = {**row, "data": {**row["data"], "status": next_status}}
             else:
                 raise d.DomainError("Thao tác không hợp lệ.")
@@ -316,7 +316,7 @@ class Store:
             source = self._find(records, payload.get("id"), "assignment")
             destination = self._find(records, target, "project")
             source_data = source["data"]
-            if target == source_data["project_id"] or destination["data"]["status"] == "closed":
+            if target == source_data["project_id"] or destination["data"]["status"] in d.INACTIVE_PROJECT_STATES:
                 raise d.DomainError("Hãy chọn một dự án khác đang mở.")
             if not d.active_on(source_data, start):
                 raise d.DomainError("Ngày chuyển phải nằm trong thời gian phân công hiện tại.")
@@ -390,6 +390,10 @@ def _row_shape(row, version):
         row = {**row, "data": {**row["data"], "gitlab_url": ""}}
     if version < 4 and row["kind"] == "project" and "pinned" not in row["data"]:
         row = {**row, "data": {**row["data"], "pinned": False}}
+    if version < 6 and row["kind"] == "project":
+        status = row["data"].get("status")
+        if isinstance(status, str) and status in d.LEGACY_PROJECT_STATES:
+            row = {**row, "data": {**row["data"], "status": d.LEGACY_PROJECT_STATES[status]}}
     if d.normalize(row["kind"], row["data"]) != row["data"]:
         raise d.DomainError("Bản ghi trong bản sao lưu không hợp lệ.")
     return row

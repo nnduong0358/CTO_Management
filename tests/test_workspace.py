@@ -241,6 +241,36 @@ class WorkspaceTest(unittest.TestCase):
         with self.assertRaisesRegex(d.DomainError, "ghim dự án"):
             self.save("project", project["id"], **{**data, "pinned": "true"})
 
+    def test_v5_project_statuses_migrate_in_records_and_history(self):
+        project = self.project("Hệ thống cũ")
+        for status in ("awaiting_operation", "operating", "stopped", "server_removed"):
+            saved = self.save("project", project["id"], **{**project["data"], "status": status})
+        snapshot = self.store.export()
+        snapshot["schema_version"] = 5
+        legacy = {current: old for old, current in d.LEGACY_PROJECT_STATES.items()}
+        versions = snapshot["records"] + [
+            row for event in snapshot["events"] for change in event["changes"]
+            for row in (change["before"], change["after"]) if row
+        ]
+        for row in versions:
+            data = row["data"]
+            data["status"] = legacy.get(data["status"], data["status"])
+        records, events = validate_snapshot(snapshot)
+        self.assertEqual(records[project["id"]]["data"]["status"], "server_removed")
+        self.assertEqual([event["changes"][0]["after"]["data"]["status"] for event in events],
+                         ["active", "awaiting_operation", "operating", "stopped", "server_removed"])
+        with self.store.connection(write=True) as conn:
+            self.store._write_record(conn, snapshot["records"][0])
+            for event in snapshot["events"]:
+                conn.execute("UPDATE events SET payload=? WHERE id=?", (json.dumps(event), event["id"]))
+            conn.execute("PRAGMA user_version=5")
+        self.store = Store(self.store.filename)
+        self.assertEqual(self.store.view()["events"], events)
+        self.store.undo(saved["event"]["id"], self.revision)
+        self.assertEqual(self.store.view()["records"][0]["data"]["status"], "stopped")
+        reopened = self.store.record_action(project["id"], "reopen", self.revision)
+        self.assertEqual(reopened["event"]["changes"][0]["after"]["data"]["status"], "active")
+
     def test_project_gitlab_url_is_optional_and_validated(self):
         project = self.project("Nền tảng")
         project_data = project["data"]
@@ -266,12 +296,12 @@ class WorkspaceTest(unittest.TestCase):
         note = "\n  Việc cần làm\n\n    - Mục con\n"
         purpose = "\n  Cổng đối tác\n\n    - Vận hành\n"
         saved = self.save("project", project["id"], **{**project["data"], "note": note, "purpose": purpose,
-                                                       "status": "pre_operating"})["record"]
+                                                       "status": "awaiting_operation"})["record"]
         self.assertEqual(saved["data"]["note"], note)
         records, _ = validate_snapshot(self.store.export())
         self.assertEqual(records[project["id"]]["data"]["note"], note)
         self.assertEqual(records[project["id"]]["data"]["purpose"], purpose)
-        self.assertEqual(records[project["id"]]["data"]["status"], "pre_operating")
+        self.assertEqual(records[project["id"]]["data"]["status"], "awaiting_operation")
         cleared = self.save("project", project["id"], **{**saved["data"], "note": " \n "})
         self.assertEqual(cleared["record"]["data"]["note"], "")
 

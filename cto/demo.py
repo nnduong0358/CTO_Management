@@ -28,8 +28,8 @@ def seed(store):
     gateway = project("Cổng tích hợp đối tác", "Xây dựng API và quy trình onboarding đối tác.", "active", core)
     project("Bộ kiểm thử hợp đồng API", "Kiểm soát tương thích giữa API và đối tác.", "planned", gateway)
     internal = project("Cổng vận hành nội bộ", "Tập trung quy trình hỗ trợ và giám sát dịch vụ.", "active")
-    data = project("Kho dữ liệu phân tích", "Tạo dữ liệu chuẩn để đối chiếu các chỉ số kinh doanh.", "hold")
-    project("Chuẩn hóa SSO", "Thống nhất đăng nhập và phân quyền các hệ thống nội bộ.", "closed")
+    data = project("Kho dữ liệu phân tích", "Tạo dữ liệu chuẩn để đối chiếu các chỉ số kinh doanh.", "stopped")
+    project("Chuẩn hóa SSO", "Thống nhất đăng nhập và phân quyền các hệ thống nội bộ.", "server_removed")
 
     ids = [add("person", name=name, email="", note="") for name in [
         "Nguyễn Minh Anh", "Trần Quốc Huy", "Lê Thu Hà", "Phạm Anh Tuấn", "Đỗ Ngọc Linh", "Vũ Hoàng Nam",

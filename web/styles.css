@@ -105,12 +105,15 @@ main { max-width: 1600px; margin: 0 auto; padding: 30px 34px 52px; outline: none
 .record-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .link-strong { font-weight: 650; }
 .pill { display: inline-flex; align-items: center; border-radius: 100px; padding: 4px 9px; background: #eef1f6; color: #4b576e; font-size: .79rem; font-weight: 650; line-height: 1.22; max-width: 100%; }
-.pill.active, .pill.success { background: #def5ea; color: #126448; }
-.pill.planned, .pill.info { background: #eae9ff; color: #4540ad; }
-.pill.hold, .pill.warn { background: #fff0d9; color: #8c480b; }
-.pill.high { background: #fce6ec; color: #9c2243; }
-.pill.pre_operating { background: #e1f3f4; color: #245d65; }
-.pill.operating, .pill.done { background: #deeeff; color: #143e9b; }
+.pill.operating, .pill.success { background: #def5ea; color: #126448; }
+.pill.planned { background: #eef1f6; color: #475673; }
+.pill.live_delivered, .pill.info { background: #eae9ff; color: #4540ad; }
+.pill.awaiting_operation, .pill.warn { background: #fff0d9; color: #8c480b; }
+.pill.rejected_operating, .pill.high { background: #fce6ec; color: #9c2243; }
+.pill.stg_delivered { background: #e1f3f4; color: #245d65; }
+.pill.active, .pill.done { background: #deeeff; color: #143e9b; }
+.pill.stopped { background: #fae9dc; color: #804316; }
+.pill.server_removed { background: #e6e8ee; color: #3b4659; }
 .pill.done { font-weight: 800; }
 .completed { background: #f5faff; }
 .completed h3, .completed .tree-info a { font-weight: 800; }
@@ -124,6 +127,7 @@ main { max-width: 1600px; margin: 0 auto; padding: 30px 34px 52px; outline: none
 .stack { display: grid; gap: 7px; }
 .project-status-counts { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px 14px; margin: 0; padding: 12px 16px; }
 .project-status-counts > div { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.project-status-counts dt { min-width: 0; }
 .project-status-counts dd { margin: 0; font-weight: 700; font-variant-numeric: tabular-nums; }
 .attention { display: grid; gap: 11px; padding: 14px 17px; }
 .attention + .attention { border-top: 1px solid #edf0f5; }
@@ -217,6 +221,14 @@ progress::-moz-progress-bar { background: #6357e7; border-radius: 9px; }
 .check input { width: 17px; height: 17px; accent-color: var(--primary); flex: 0 0 auto; }
 input:not([type=checkbox]), select, textarea { width: 100%; min-height: 39px; border: 1px solid #d5ddec; background: white; color: var(--text); border-radius: 8px; padding: 8px 10px; font-size: .94rem; }
 select { appearance: none; background: linear-gradient(45deg, transparent 50%, #52617a 50%) calc(100% - 15px) 53% / 5px 5px no-repeat, linear-gradient(135deg, #52617a 50%, transparent 50%) calc(100% - 10px) 53% / 5px 5px no-repeat, white; padding-right: 24px; }
+@supports (appearance: base-select) {
+  .project-status-picker, .project-status-picker::picker(select) { appearance: base-select; }
+  .project-status-picker { background: white; padding: 5px 9px; gap: 8px; }
+  .project-status-picker::picker(select) { border: 1px solid var(--line); border-radius: 8px; padding: 4px; background: white; color: var(--text); }
+  .project-status-picker option { padding: 5px 8px; border-radius: 5px; }
+  .project-status-picker option:is(:hover, :focus-visible) { background: #f3f4ff; }
+  .project-status-picker :is(selectedcontent, option) .pill { text-align: left; white-space: normal; }
+}
 fieldset { margin: 0; padding: 10px 12px 12px; min-width: 0; border: 1px solid var(--line); border-radius: 8px; }
 legend { font-size: .88rem; font-weight: 650; }
 textarea { resize: vertical; min-height: 85px; }

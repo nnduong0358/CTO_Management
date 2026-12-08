@@ -11,8 +11,14 @@ const labels = {
   project: "Dự án", person: "Nhân sự", goal: "Mục tiêu", assignment: "Phân công",
   risk: "Rủi ro", review: "Đánh giá", milestone: "Cột mốc", inherited_progress: "Tiến độ kế thừa",
 };
-const states = { planned: "Lên kế hoạch", active: "Đang thực hiện",
-  pre_operating: "Đang hoạt động nhưng chưa vận hành", operating: "Đang hoạt động", hold: "Tạm dừng", closed: "Đã đóng" };
+const states = {
+  planned: "Lên kế hoạch", active: "Đang thực hiện",
+  stg_delivered: "Đã giao STG", live_delivered: "Đã giao Live",
+  awaiting_operation: "Đã làm xong, đợi vận hành", operating: "Đang vận hành",
+  rejected_operating: "Đã bị Reject nhưng vẫn vận hành",
+  stopped: "Tắt server, ngưng vận hành", server_removed: "Đã backup và xóa server",
+};
+const inactiveProjectStates = new Set(["stopped", "server_removed"]);
 const roles = { backend: "Dev Backend", frontend: "Dev Frontend", tester: "Tester", si: "SI", manager: "Manager", other: "Khác" };
 const goalTypes = { delivery: "Mục tiêu dự án", technical: "Mục tiêu kỹ thuật" };
 const riskStates = { open: "Đang theo dõi", mitigating: "Đang xử lý", resolved: "Đã xử lý" };
@@ -104,7 +110,7 @@ async function api(path, data, download = false) {
 
 async function refresh() {
   const snapshot = await api("state");
-  if (snapshot.schema_version !== 5) throw new Error(restartMessage);
+  if (snapshot.schema_version !== 6) throw new Error(restartMessage);
   state = snapshot;
   byId = new Map(state.records.map((row) => [row.id, row]));
   grouped = Object.fromEntries(Object.keys(labels).map((kind) => [kind, []]));
@@ -227,14 +233,19 @@ function attention(title, rows, tab, tone, info) {
       : `<span class="muted text-small">${info}</span>`}</div>`;
 }
 
-function projectCountsByStatus() {
+function projectCountsByStatus(projects = grouped.project) {
   const counts = Object.fromEntries(Object.keys(states).map((status) => [status, 0]));
-  for (const { data } of grouped.project) counts[data.status]++;
+  for (const { data } of projects) counts[data.status]++;
   return counts;
 }
 
+function statusCounts(counts) {
+  return `<dl class="project-status-counts" aria-label="Số dự án theo trạng thái">${Object.entries(counts).map(([status, count]) =>
+    `<div><dt>${statusBadge(status)}</dt><dd>${count}</dd></div>`).join("")}</dl>`;
+}
+
 function dashboard() {
-  const open = grouped.project.filter((row) => row.data.status !== "closed");
+  const open = grouped.project.filter((row) => !inactiveProjectStates.has(row.data.status));
   const openIds = new Set(open.map((row) => row.id));
   const late = grouped.goal.filter((row) => openIds.has(row.data.project_id) && isLate(row.data))
     .sort((a, b) => a.data.due.localeCompare(b.data.due));
@@ -257,8 +268,7 @@ function dashboard() {
       ${panel("Danh mục dự án", projectBody, '<a class="link-strong text-small" href="#/projects">Tất cả dự án</a>')}
       ${panel("Mốc gần đây", timeline(state.events.filter(importantEvent).slice(-3), false), '<a class="link-strong text-small" href="#/history">Xem lịch sử</a>')}
     </div><div>
-      ${panel("Dự án theo trạng thái", `<dl class="project-status-counts">${Object.entries(counts).map(([status, count]) =>
-        `<div><dt>${statusBadge(status)}</dt><dd>${count}</dd></div>`).join("")}</dl>`)}
+      ${panel("Dự án theo trạng thái", statusCounts(counts))}
       ${panel("Cần theo dõi", attention("Mục tiêu quá hạn", late, "warn", "Không có mục tiêu quá hạn.") +
         attention("Rủi ro cao", risks, "high", "Không có rủi ro ở mức cao."))}
       ${panel("Cột mốc sắp tới", upcoming(openIds))}
@@ -274,21 +284,22 @@ function upcoming(openIds) {
 }
 
 function projectsPage() {
-  const statusOptions = Object.fromEntries(Object.entries(projectCountsByStatus())
+  const counts = projectCountsByStatus();
+  const statusOptions = Object.fromEntries(Object.entries(counts)
     .map(([status, count]) => [status, `${states[status]} (${count})`]));
   return heading("Dự án", "Quản lý danh mục dự án theo cấu trúc cha – con.",
     button("+ Dự án mới", "edit", { kind: "project" }, "primary")) +
     `<section class="panel"><div class="toolbar">
       <label class="control">Tìm dự án<input id="project-query" type="search" value="${esc(projectFilter.query)}" placeholder="Tên hoặc mục đích"></label>
       <label class="control">Trạng thái<select id="project-status" aria-label="Trạng thái">${options({ all: "Tất cả", open: "Đang mở", ...statusOptions }, projectFilter.status)}</select></label>
-    </div><div id="project-tree">${filteredTree()}</div></section>`;
+    </div>${statusCounts(counts)}<div id="project-tree">${filteredTree()}</div></section>`;
 }
 
 function filteredTree(revealMatches = false) {
   const query = projectFilter.query.trim().toLocaleLowerCase("vi");
   const status = projectFilter.status;
   const matches = grouped.project.filter(({ data }) => {
-    return (status === "all" || (status === "open" ? data.status !== "closed" : data.status === status)) &&
+    return (status === "all" || (status === "open" ? !inactiveProjectStates.has(data.status) : data.status === status)) &&
       `${data.name} ${data.purpose}`.toLocaleLowerCase("vi").includes(query);
   });
   if (revealMatches && (query || status in states)) {
@@ -373,9 +384,9 @@ function detailProject(row, tab) {
   const tabBar = Object.entries(tabs).map(([key, label]) => `<a href="#/projects/${id}/${key}"
     ${key === selected ? 'aria-current="page"' : ""}>${label}</a>`).join("");
   const crumbs = lineage(data.parent_id).map((parent) => `<span>/</span> ${projectLink(parent.id)}`).join("");
-  const edit = button("Sửa dự án", "edit", { id }) + (data.status === "closed" ?
+  const edit = button("Sửa dự án", "edit", { id }) + (inactiveProjectStates.has(data.status) ?
     button("Mở lại", "record-action", { id, action: "reopen" }) :
-    button("Đóng dự án", "record-action", { id, action: "close" })) +
+    button("Đánh dấu ngưng vận hành", "record-action", { id, action: "close" })) +
     button("Xóa hẳn", "purge-project", { id }, "danger");
   const bodies = {
     overview: () => projectOverview(row),
@@ -395,7 +406,7 @@ function projectOverview(row, readOnly = false) {
   const noteId = readOnly ? "preview-project-note" : "project-note";
   const metrics = glance.get(id);
   const review = dateSorted(relevant(id, "review").filter((item) => item.data.type === "project"))[0];
-  const childCount = grouped.project.filter((project) => project.data.parent_id === id).length;
+  const children = grouped.project.filter((project) => project.data.parent_id === id);
   return `<div class="dual"><div>
     ${panel("Hồ sơ dự án", section(`<div class="summary-block"><h3>Mục đích</h3><p class="record-text">${text(row.data.purpose)}</p></div>
       <div class="summary-block"><h3>Ghi chú</h3>
@@ -403,8 +414,9 @@ function projectOverview(row, readOnly = false) {
         <button type="button" class="button secondary compact project-note-toggle" data-note-toggle
           aria-controls="${noteId}" aria-expanded="false" hidden>Xem thêm</button>
       </div>`), statusBadge(row.data.status))}
-    ${panel("Dự án con", childCount ? tree(grouped.project, { root: id, manage: !readOnly, readOnly }) : empty("Chưa có dự án con"),
-      readOnly ? "" : button("+ Dự án con", "edit", { kind: "project", project: id }), countLabel(childCount))}
+    ${panel("Dự án con", statusCounts(projectCountsByStatus(children)) +
+      (children.length ? tree(grouped.project, { root: id, manage: !readOnly, readOnly }) : empty("Chưa có dự án con")),
+      readOnly ? "" : button("+ Dự án con", "edit", { kind: "project", project: id }), countLabel(children.length))}
   </div><div>
     ${panel("Theo dõi dự án", section(`${metrics.progress === null ? "" : `<div class="summary-block"><h3>Tiến độ dự án</h3>${progress(metrics.progress)}</div>`}
       <div class="summary-block"><a href="#/projects/${id}/team">Nhân sự đang phân công</a><p>${metrics.personCount}</p></div>
@@ -990,7 +1002,11 @@ function progressInput(value) {
 }
 
 function projectStatusField(data) {
-  return select("Trạng thái", "status", states, data.status || "planned") +
+  const selected = data.status || "planned";
+  const items = Object.keys(states).map((status) =>
+    `<option value="${status}"${status === selected ? " selected" : ""}>${statusBadge(status)}</option>`).join("");
+  return `<label class="control">Trạng thái<select class="project-status-picker" name="status" aria-label="Trạng thái">
+    <button type="button"><selectedcontent></selectedcontent></button>${items}</select></label>` +
     `<div id="project-progress">${progressInput(data.progress)}</div>`;
 }
 
@@ -1125,9 +1141,10 @@ function confirmRecord(id, action) {
   const row = byId.get(id);
   if (!row) return;
   const revision = state.revision;
-  const descriptions = { close: "Dự án vẫn có trong bộ lọc Đã đóng. Các dự án con giữ trạng thái riêng.",
+  const descriptions = { close: "Trạng thái dự án sẽ chuyển thành Tắt server, ngưng vận hành. Các dự án con giữ trạng thái riêng.",
     reopen: "Dự án sẽ chuyển sang Đang thực hiện.", delete: "Có thể khôi phục bản ghi trong Lịch sử." };
-  openDialog(`${actionNames[action]} ${labels[row.kind].toLocaleLowerCase("vi")}`,
+  const title = action === "close" ? "Đánh dấu dự án ngưng vận hành" : `${actionNames[action]} ${labels[row.kind].toLocaleLowerCase("vi")}`;
+  openDialog(title,
     `<p><strong>${esc(recordName(row))}</strong></p><p class="muted">${descriptions[action]}</p>`, async () => {
       const result = await api("action", { id, action, revision });
       return { message: result.event ? "Đã lưu thay đổi." : "Trạng thái đã được lưu.", refresh: true,
@@ -1154,7 +1171,7 @@ function confirmPurge(id, kind) {
 function transferForm(id) {
   const a = byId.get(id)?.data;
   if (!a) return;
-  const destinations = projectOptions((row) => row.id !== a.project_id && row.data.status !== "closed");
+  const destinations = projectOptions((row) => row.id !== a.project_id && !inactiveProjectStates.has(row.data.status));
   if (!Object.keys(destinations).length) {
     toast("Hãy tạo hoặc mở một dự án đích để điều chuyển.", true);
     return;

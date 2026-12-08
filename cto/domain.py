@@ -5,15 +5,25 @@ from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 FORMAT = "cto-workspace"
-VERSION = 5
+VERSION = 6
 
 ROLES = {
     "backend": "Dev Backend", "frontend": "Dev Frontend", "tester": "Tester",
     "si": "SI", "manager": "Manager", "other": "Khác",
 }
-PROJECT_STATES = {"planned": "Lên kế hoạch", "active": "Đang thực hiện",
-                  "pre_operating": "Đang hoạt động nhưng chưa vận hành", "operating": "Đang hoạt động",
-                  "hold": "Tạm dừng", "closed": "Đã đóng"}
+PROJECT_STATES = {
+    "planned": "Lên kế hoạch",
+    "active": "Đang thực hiện",
+    "stg_delivered": "Đã giao STG",
+    "live_delivered": "Đã giao Live",
+    "awaiting_operation": "Đã làm xong, đợi vận hành",
+    "operating": "Đang vận hành",
+    "rejected_operating": "Đã bị Reject nhưng vẫn vận hành",
+    "stopped": "Tắt server, ngưng vận hành",
+    "server_removed": "Đã backup và xóa server",
+}
+INACTIVE_PROJECT_STATES = {"stopped", "server_removed"}
+LEGACY_PROJECT_STATES = {"pre_operating": "awaiting_operation", "hold": "stopped", "closed": "server_removed"}
 GOAL_TYPES = {"delivery": "Mục tiêu dự án", "technical": "Mục tiêu kỹ thuật"}
 RISK_STATES = {"open": "Đang theo dõi", "mitigating": "Đang xử lý", "resolved": "Đã xử lý"}
 REVIEW_TYPES = {"project": "Dự án", "person": "Nhân sự"}
