@@ -71,6 +71,54 @@ class WorkspaceTest(unittest.TestCase):
                     if row["data"].get("project_id") == parent["id"] and not row["deleted"]]
         self.assertEqual(len(original), 3)
 
+    def test_workloads_exclude_folders_inactive_projects_and_duplicate_roles(self):
+        folder = self.project("Nhóm hệ thống")
+        busy = self.project("Dịch vụ nhiều việc", folder["id"])
+        unknown = self.project("Dịch vụ chưa đánh giá", folder["id"])
+        stopped = self.project("Hệ thống ngưng vận hành")
+        self.save("project", folder["id"], **{**folder["data"], "load": 3})
+        self.save("project", busy["id"], **{**busy["data"], "load": 3})
+        self.save("project", stopped["id"], **{**stopped["data"], "load": 3, "status": "stopped"})
+        person = self.save("person", name="Linh", email="", phone="+84 0123 4567", address="Hà Nội", note="")["record"]
+        for project, roles, start, end in [
+            (folder, ["manager"], "2026-01-01", None),
+            (busy, ["backend", "tester"], "2026-01-01", None),
+            (unknown, ["frontend"], "2026-01-01", None),
+            (stopped, ["manager"], "2026-01-01", None),
+            (busy, ["si"], "2026-12-09", None),
+            (busy, ["manager"], "2026-01-01", "2026-12-08"),
+        ]:
+            self.save("assignment", project_id=project["id"], person_id=person["id"], roles=roles,
+                      start=start, end=end, note="")
+        with patch("cto.domain.today", return_value="2026-12-08"):
+            partial = self.store.view()["portfolio"]
+            self.assertNotIn(folder["id"], partial["leaf_projects"])
+            self.assertEqual(partial["people"][person["id"]],
+                             {"projects": sorted([busy["id"], unknown["id"]]), "score": 3,
+                              "missing": 1, "label": "Chưa đủ dữ liệu"})
+            self.save("project", unknown["id"], **{**unknown["data"], "load": 1, "status": "unofficial_operation"})
+            view = self.store.view()
+            self.assertEqual(view["portfolio"]["people"][person["id"]]["label"], "Rất cao")
+            workbook = report(view, "people", [], include_children=True)
+        with ZipFile(io.BytesIO(workbook)) as book:
+            roster = book.read("xl/worksheets/sheet1.xml").decode()
+            self.assertIn('<c r="G2"><v>2</v></c>', roster)
+            self.assertIn('<c r="H2"><v>4</v></c>', roster)
+            self.assertNotIn("Hệ thống ngưng vận hành", roster)
+        self.assertEqual(validate_snapshot(self.store.export())[0][person["id"]]["data"]["address"], "Hà Nội")
+
+    def test_v6_records_receive_contact_and_load_defaults(self):
+        self.project("Dịch vụ cũ")
+        self.save("person", name="Linh", email="linh@example.com", note="")["record"]
+        snapshot = self.store.export()
+        snapshot["schema_version"] = 6
+        records = snapshot["records"] + [change["after"] for event in snapshot["events"] for change in event["changes"]]
+        for row in records:
+            for key in ("load", "phone", "address"):
+                row["data"].pop(key, None)
+        restored, _ = validate_snapshot(snapshot)
+        self.assertEqual(list(restored.values()), self.store.view()["records"])
+
     def test_saving_multiple_roles_is_atomic_and_can_be_undone_together(self):
         project, _, person, _ = self.transfer_setup()
         shared = {"project_id": project["id"], "person_id": person["id"],

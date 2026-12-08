@@ -20,6 +20,8 @@ CREATE TABLE events (
 );
 """
 ACTIONS = {"create", "update", "delete", "close", "reopen", "transfer", "undo"}
+OPTIONAL_FIELDS = {"project": {"gitlab_url": "", "pinned": False, "load": None},
+                   "person": {"phone": "", "address": ""}}
 
 
 class Store:
@@ -83,9 +85,11 @@ class Store:
     def view(self):
         with self.connection() as conn:
             records = list(self._records(conn).values())
-            return {"revision": self._revision(conn), "today": d.today(), "schema_version": d.VERSION,
+            when = d.today()
+            return {"revision": self._revision(conn), "today": when, "schema_version": d.VERSION,
                     "multi_role_assignments": True,
-                    "records": records, "inherited": list(d.inherited_items(records)), "events": self._events(conn)}
+                    "records": records, "inherited": list(d.inherited_items(records)), "events": self._events(conn),
+                    "portfolio": d.portfolio_stats(records, when)}
 
     @staticmethod
     def _write_record(conn, row):
@@ -171,16 +175,16 @@ class Store:
             if kind == "assignment" and isinstance(data, dict) and "roles" in data:
                 return self._save_assignment_roles(conn, records, data, identifier)
             if identifier is None:
-                if kind == "project" and isinstance(data, dict):
-                    data = {"gitlab_url": "", "pinned": False, **data}
+                if isinstance(kind, str) and kind in OPTIONAL_FIELDS and isinstance(data, dict):
+                    data = OPTIONAL_FIELDS[kind] | data
                 row = self._row(kind, data)
                 action = "create"
             else:
                 current = self._find(records, identifier)
                 if current["kind"] != kind:
                     raise d.DomainError("Loại bản ghi không hợp lệ.")
-                if kind == "project" and isinstance(data, dict):
-                    data = {key: current["data"][key] for key in ("gitlab_url", "pinned")} | data
+                if kind in OPTIONAL_FIELDS and isinstance(data, dict):
+                    data = {key: current["data"][key] for key in OPTIONAL_FIELDS[kind]} | data
                 row = {**current, "data": d.normalize(kind, data)}
                 action = "update"
                 if kind == "project":
@@ -394,6 +398,10 @@ def _row_shape(row, version):
         status = row["data"].get("status")
         if isinstance(status, str) and status in d.LEGACY_PROJECT_STATES:
             row = {**row, "data": {**row["data"], "status": d.LEGACY_PROJECT_STATES[status]}}
+    if version < 7 and row["kind"] == "project":
+        row = {**row, "data": {"load": None, **row["data"]}}
+    if version < 7 and row["kind"] == "person":
+        row = {**row, "data": {"phone": "", "address": "", **row["data"]}}
     if d.normalize(row["kind"], row["data"]) != row["data"]:
         raise d.DomainError("Bản ghi trong bản sao lưu không hợp lệ.")
     return row

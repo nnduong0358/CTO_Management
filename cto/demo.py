@@ -19,15 +19,15 @@ def seed(store):
         revision = result["revision"]
         return result["record"]["id"]
 
-    def project(name, purpose, status, parent_id=None, note=""):
+    def project(name, purpose, status, parent_id=None, note="", load=None):
         return add("project", name=name, purpose=purpose, status=status, parent_id=parent_id, note=note,
-                   progress=55 if status == "active" else 0)
+                   progress=55 if status == "active" else 0, load=load)
 
     core = project("Nền tảng thanh toán", "Chuẩn hóa xử lý giao dịch và đối soát tự động.", "active",
                 note="Ưu tiên ổn định luồng giao dịch trước đợt mở rộng đối tác.")
     gateway = project("Cổng tích hợp đối tác", "Xây dựng API và quy trình onboarding đối tác.", "active", core)
     project("Bộ kiểm thử hợp đồng API", "Kiểm soát tương thích giữa API và đối tác.", "planned", gateway)
-    internal = project("Cổng vận hành nội bộ", "Tập trung quy trình hỗ trợ và giám sát dịch vụ.", "active")
+    internal = project("Cổng vận hành nội bộ", "Tập trung quy trình hỗ trợ và giám sát dịch vụ.", "active", load=2)
     data = project("Kho dữ liệu phân tích", "Tạo dữ liệu chuẩn để đối chiếu các chỉ số kinh doanh.", "stopped")
     project("Chuẩn hóa SSO", "Thống nhất đăng nhập và phân quyền các hệ thống nội bộ.", "server_removed")
 

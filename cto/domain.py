@@ -5,7 +5,7 @@ from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 FORMAT = "cto-workspace"
-VERSION = 6
+VERSION = 7
 
 ROLES = {
     "backend": "Dev Backend", "frontend": "Dev Frontend", "tester": "Tester",
@@ -17,6 +17,7 @@ PROJECT_STATES = {
     "stg_delivered": "Đã giao STG",
     "live_delivered": "Đã giao Live",
     "awaiting_operation": "Đã làm xong, đợi vận hành",
+    "unofficial_operation": "Đang vận hành nhưng chưa chính thức",
     "operating": "Đang vận hành",
     "rejected_operating": "Đã bị Reject nhưng vẫn vận hành",
     "stopped": "Tắt server, ngưng vận hành",
@@ -24,6 +25,7 @@ PROJECT_STATES = {
 }
 INACTIVE_PROJECT_STATES = {"stopped", "server_removed"}
 LEGACY_PROJECT_STATES = {"pre_operating": "awaiting_operation", "hold": "stopped", "closed": "server_removed"}
+PROJECT_LOADS = {0: "Không bận", 1: "Thấp", 2: "Vừa", 3: "Cao"}
 GOAL_TYPES = {"delivery": "Mục tiêu dự án", "technical": "Mục tiêu kỹ thuật"}
 RISK_STATES = {"open": "Đang theo dõi", "mitigating": "Đang xử lý", "resolved": "Đã xử lý"}
 REVIEW_TYPES = {"project": "Dự án", "person": "Nhân sự"}
@@ -131,14 +133,20 @@ def pinned(value):
     return value
 
 
+def project_load(value):
+    return None if value is None else integer("Độ bận dự án", 0, 3)(value)
+
+
 TITLE = string("Tên", 180, True)
 NOTE = string("Ghi chú", 10000)
 PROGRESS = integer("Tiến độ", 0, 100)
 FIELDS = {
     "project": {"name": TITLE, "purpose": string("Mục đích", 4000, preserve_format=True),
                 "note": string("Ghi chú", 10000, preserve_format=True), "status": choice("Trạng thái", PROJECT_STATES),
-                "parent_id": reference("Dự án cha"), "progress": PROGRESS, "gitlab_url": gitlab_url, "pinned": pinned},
-    "person": {"name": TITLE, "email": string("Email", 254), "note": NOTE},
+                "parent_id": reference("Dự án cha"), "progress": PROGRESS, "gitlab_url": gitlab_url,
+                "pinned": pinned, "load": project_load},
+    "person": {"name": TITLE, "email": string("Email", 254), "phone": string("Số điện thoại", 60),
+               "address": string("Địa chỉ", 1000, preserve_format=True), "note": NOTE},
     "assignment": {"project_id": reference("Dự án", True), "person_id": reference("Nhân sự", True),
                    "role": choice("Vai trò", ROLES), "start": day("Ngày bắt đầu", True),
                    "end": day("Ngày kết thúc"), "note": NOTE},
@@ -175,6 +183,28 @@ def normalize(kind, data):
 
 def active_on(assignment, when):
     return assignment["start"] <= when and (assignment["end"] is None or when < assignment["end"])
+
+
+def portfolio_stats(records, when):
+    projects = {row["id"]: row["data"] for row in records if row["kind"] == "project" and not row["deleted"]}
+    leaves = projects.keys() - {project["parent_id"] for project in projects.values()}
+    participating = defaultdict(set)
+    for row in records:
+        if row["kind"] != "assignment" or row["deleted"]:
+            continue
+        data = row["data"]
+        key = data["project_id"]
+        if key in leaves and projects[key]["status"] not in INACTIVE_PROJECT_STATES and active_on(data, when):
+            participating[data["person_id"]].add(key)
+
+    people = {}
+    for person, keys in participating.items():
+        loads = [projects[key]["load"] for key in keys]
+        score = sum(value for value in loads if value is not None)
+        missing = loads.count(None)
+        people[person] = {"projects": sorted(keys), "score": score, "missing": missing,
+                          "label": "Chưa đủ dữ liệu" if missing else PROJECT_LOADS.get(score, "Rất cao")}
+    return {"leaf_projects": sorted(leaves), "people": people}
 
 
 def check_records(records):
