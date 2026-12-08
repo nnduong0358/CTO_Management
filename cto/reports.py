@@ -140,13 +140,14 @@ def report(view, scope, requested, include_children, person_id=None):
     if scope != "people":
         rows = [["Dự án", "Dự án cha", "Mục đích", "Ghi chú", "Trạng thái", "Tiến độ",
                  "Nhân sự hiện tại", "Mục tiêu quá hạn", "Rủi ro ≥ 15", "Đánh giá mới nhất (1–5)", "Ngày đánh giá",
-                 "Link GitLab", "Độ bận dự án"]]
+                 "Link GitLab", "Độ bận dự án", "Deadline", "Nội dung Deadline"]]
         for key in projects:
             data = records[key]["data"]
             related = by_project[key]
             goals = related["goal"]
             leaf = key in leaves
-            progress = data["progress"] if leaf and data["status"] == "active" else None
+            scheduled = data["status"] in d.SCHEDULED_PROJECT_STATES
+            progress = data["progress"] / 100 if scheduled else None
             reviews = [r["data"] for r in related["review"] if r["data"]["type"] == "project"]
             latest = max(reversed(reviews), key=lambda item: item["date"], default={})
             metrics = [
@@ -156,9 +157,10 @@ def report(view, scope, requested, include_children, person_id=None):
                     and r["data"]["impact"] * r["data"]["likelihood"] >= 15 for r in related["risk"]),
             ] if leaf else [None, None, None]
             rows.append([display_paths[key], name(data["parent_id"]), data["purpose"], data["note"],
-                         d.PROJECT_STATES[data["status"]], progress / 100 if progress is not None else None,
+                         d.PROJECT_STATES[data["status"]], progress,
                          *metrics, latest.get("score") if leaf else None, latest.get("date") if leaf else None,
-                         data["gitlab_url"], d.PROJECT_LOADS.get(data["load"], "Chưa đánh giá") if leaf else None])
+                         data["gitlab_url"], d.PROJECT_LOADS.get(data["load"], "Chưa đánh giá") if leaf else None,
+                         data["deadline"] if scheduled else None, data["deadline_note"] if scheduled else None])
         sheets.append(("Dự án", rows, (6,)))
         details = [
             ("goal", "Mục tiêu", ["Mục tiêu", "Loại", "Tiến độ", "Hạn", "Ghi chú"],
@@ -188,7 +190,7 @@ def report(view, scope, requested, include_children, person_id=None):
         roster = [["Nhân sự", "Email", "Dự án hiện tại", "Đánh giá mới nhất (1–5)", "Ngày đánh giá", "Ghi chú",
                    "Số dự án đang tham gia", "Điểm bận đã ghi nhận", "Độ bận", "Dự án chưa đánh giá độ bận"]]
         for key in sorted(people, key=lambda item: name(item).casefold()):
-            load = stats["people"].get(key, {"projects": [], "score": 0, "missing": 0, "label": "Không bận"})
+            load = stats["people"].get(key, {"projects": [], "score": 0, "missing": 0, "label": "Chưa tham gia dự án"})
             current = sorted(display_paths[project] for project in load["projects"])
             latest = max((r for r in reversed(reviews) if r["person_id"] == key), key=lambda item: item["date"], default={})
             data = records[key]["data"]

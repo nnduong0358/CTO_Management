@@ -111,6 +111,7 @@ main { max-width: 1600px; margin: 0 auto; padding: 30px 34px 52px; outline: none
 .pill.awaiting_operation, .pill.warn { background: #fff0d9; color: #8c480b; }
 .pill.unofficial_operation { background: #eee6ff; color: #603f96; }
 .pill.rejected_operating, .pill.high { background: #fce6ec; color: #9c2243; }
+.pill.deadline-urgent { background: #ffe5d5; color: #9b3d16; }
 .pill.stg_delivered { background: #e1f3f4; color: #245d65; }
 .pill.active, .pill.done { background: #deeeff; color: #143e9b; }
 .pill.stopped { background: #fae9dc; color: #804316; }
@@ -166,6 +167,9 @@ progress::-moz-progress-bar { background: #6357e7; border-radius: 9px; }
 .tree-info .nav-symbol { color: #7168d4; margin-top: 6px; }
 .tree-subtitle { display: block; font-size: .85rem; color: var(--muted); line-height: 1.44; }
 .tree-count { color: var(--muted); font-size: .8rem; }
+.tree-deadline { margin-top: 5px; }
+.deadline-note { margin-top: 5px; }
+.tree-deadline .deadline-note { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; font-size: .82rem; }
 .project-load { display: block; margin-top: 4px; font-size: .77rem; overflow-wrap: anywhere; }
 .tree-info .gitlab-link { width: 24px; height: 24px; font-size: .97rem; }
 .branch-toggle { display: inline-grid; place-items: center; flex: 0 0 auto; width: 24px; height: 24px; padding: 0; color: var(--primary); background: #f1f0fc; border: 1px solid #e5e2f9; border-radius: 6px; }

@@ -5,7 +5,7 @@ from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 FORMAT = "cto-workspace"
-VERSION = 7
+VERSION = 8
 
 ROLES = {
     "backend": "Dev Backend", "frontend": "Dev Frontend", "tester": "Tester",
@@ -24,8 +24,11 @@ PROJECT_STATES = {
     "server_removed": "Đã backup và xóa server",
 }
 INACTIVE_PROJECT_STATES = {"stopped", "server_removed"}
+_PROJECT_STAGE_ORDER = tuple(PROJECT_STATES)
+SCHEDULED_PROJECT_STATES = frozenset(_PROJECT_STAGE_ORDER[:_PROJECT_STAGE_ORDER.index("operating")])
 LEGACY_PROJECT_STATES = {"pre_operating": "awaiting_operation", "hold": "stopped", "closed": "server_removed"}
-PROJECT_LOADS = {0: "Không bận", 1: "Thấp", 2: "Vừa", 3: "Cao"}
+PROJECT_LOADS = {1: "Thấp", 2: "Trung", 3: "Cao", 4: "Rất cao"}
+PERSON_LOADS = {1: "Thấp", 2: "Trung", 3: "Cao", 4: "Cao"}
 GOAL_TYPES = {"delivery": "Mục tiêu dự án", "technical": "Mục tiêu kỹ thuật"}
 RISK_STATES = {"open": "Đang theo dõi", "mitigating": "Đang xử lý", "resolved": "Đã xử lý"}
 REVIEW_TYPES = {"project": "Dự án", "person": "Nhân sự"}
@@ -134,7 +137,7 @@ def pinned(value):
 
 
 def project_load(value):
-    return None if value is None else integer("Độ bận dự án", 0, 3)(value)
+    return None if value is None else integer("Độ bận dự án", min(PROJECT_LOADS), max(PROJECT_LOADS))(value)
 
 
 TITLE = string("Tên", 180, True)
@@ -144,7 +147,8 @@ FIELDS = {
     "project": {"name": TITLE, "purpose": string("Mục đích", 4000, preserve_format=True),
                 "note": string("Ghi chú", 10000, preserve_format=True), "status": choice("Trạng thái", PROJECT_STATES),
                 "parent_id": reference("Dự án cha"), "progress": PROGRESS, "gitlab_url": gitlab_url,
-                "pinned": pinned, "load": project_load},
+                "pinned": pinned, "load": project_load, "deadline": day("Deadline"),
+                "deadline_note": string("Nội dung Deadline", 10000, preserve_format=True)},
     "person": {"name": TITLE, "email": string("Email", 254), "phone": string("Số điện thoại", 60),
                "address": string("Địa chỉ", 1000, preserve_format=True), "note": NOTE},
     "assignment": {"project_id": reference("Dự án", True), "person_id": reference("Nhân sự", True),
@@ -203,7 +207,7 @@ def portfolio_stats(records, when):
         score = sum(value for value in loads if value is not None)
         missing = loads.count(None)
         people[person] = {"projects": sorted(keys), "score": score, "missing": missing,
-                          "label": "Chưa đủ dữ liệu" if missing else PROJECT_LOADS.get(score, "Rất cao")}
+                          "label": "Chưa đủ dữ liệu" if missing else PERSON_LOADS.get(score, "Quá tải")}
     return {"leaf_projects": sorted(leaves), "people": people}
 
 

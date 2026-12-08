@@ -97,21 +97,82 @@ class WorkspaceTest(unittest.TestCase):
                              {"projects": sorted([busy["id"], unknown["id"]]), "score": 3,
                               "missing": 1, "label": "Chưa đủ dữ liệu"})
             self.save("project", unknown["id"], **{**unknown["data"], "load": 1, "status": "unofficial_operation"})
+            self.assertEqual(self.store.view()["portfolio"]["people"][person["id"]]["label"], "Cao")
+            self.save("project", busy["id"], **{**busy["data"], "load": 4})
             view = self.store.view()
-            self.assertEqual(view["portfolio"]["people"][person["id"]]["label"], "Rất cao")
+            self.assertEqual(view["portfolio"]["people"][person["id"]]["label"], "Quá tải")
             workbook = report(view, "people", [], include_children=True)
             project_workbook = report(view, "projects", [folder["id"]], include_children=True)
         with ZipFile(io.BytesIO(workbook)) as book:
             roster = book.read("xl/worksheets/sheet1.xml").decode()
             self.assertIn('<c r="G2"><v>2</v></c>', roster)
-            self.assertIn('<c r="H2"><v>4</v></c>', roster)
+            self.assertIn('<c r="H2"><v>5</v></c>', roster)
+            self.assertIn("Quá tải", roster)
             self.assertNotIn("Hệ thống ngưng vận hành", roster)
         with ZipFile(io.BytesIO(project_workbook)) as book:
             project_sheet = book.read("xl/worksheets/sheet1.xml").decode()
             self.assertIn("Nhóm hệ thống", project_sheet)
+            self.assertIn("Rất cao", project_sheet)
             self.assertNotIn("Thư mục", project_sheet)
             self.assertNotIn('r="G2"', project_sheet)
         self.assertEqual(validate_snapshot(self.store.export())[0][person["id"]]["data"]["address"], "Hà Nội")
+
+    def test_deadline_and_progress_survive_project_status_changes(self):
+        draft = self.project("Dự án chuẩn bị")
+        data = {key: value for key, value in draft["data"].items() if key not in {"deadline", "deadline_note"}}
+        data |= {"status": "unofficial_operation", "progress": 68}
+        note = "Kiểm tra staging\n  - Đối chiếu checklist"
+        deadline = "2026-12-20"
+        self.save("project", draft["id"], **data, deadline=deadline, deadline_note=note)
+        for overrides in [{"deadline": "2026-12-32"}, {"load": 0}]:
+            with self.assertRaises(d.DomainError):
+                self.save("project", draft["id"], **(data | overrides))
+
+        restored = self.save("project", draft["id"], **(data | {"status": "operating"}))["record"]
+        self.assertEqual(restored["data"]["deadline"], deadline)
+        self.assertEqual(restored["data"]["deadline_note"], note)
+        for status in ["operating", *d.SCHEDULED_PROJECT_STATES]:
+            with self.subTest(status=status):
+                self.save("project", draft["id"], **(data | {"status": status}))
+                workbook = report(self.store.view(), "projects", [draft["id"]], include_children=False)
+                with ZipFile(io.BytesIO(workbook)) as book:
+                    sheet = book.read("xl/worksheets/sheet1.xml").decode()
+                    self.assertIn("Nội dung Deadline", sheet)
+                    scheduled = status != "operating"
+                    self.assertEqual(deadline in sheet, scheduled)
+                    self.assertEqual(note in sheet, scheduled)
+                    self.assertEqual("<v>0.68</v>" in sheet, scheduled)
+        self.assertEqual(validate_snapshot(self.store.export())[0][draft["id"]]["data"]["deadline_note"], note)
+
+    def test_migrates_v7_workload_rank_in_sqlite_and_history(self):
+        project = self.project("Dự án cũ")
+        for load in range(1, 5):
+            self.save("project", project["id"], **(project["data"] | {"load": load}))
+        current = self.store.export()
+        previous = copy.deepcopy(current)
+        previous["schema_version"] = 7
+        historical = [row for event in previous["events"] for change in event["changes"]
+                      for row in (change["before"], change["after"]) if row is not None]
+        for row in previous["records"] + historical:
+            row["data"].pop("deadline")
+            row["data"].pop("deadline_note")
+            if row["data"]["load"] is not None:
+                row["data"]["load"] -= 1
+
+        records, events = validate_snapshot(previous)
+        self.assertEqual(list(records.values()), current["records"])
+        self.assertEqual(events, current["events"])
+        with self.store.connection(write=True) as conn:
+            for row in previous["records"]:
+                self.store._write_record(conn, row)
+            for event in previous["events"]:
+                conn.execute("UPDATE events SET payload=? WHERE id=?", (json.dumps(event), event["id"]))
+            conn.execute("PRAGMA user_version=7")
+        upgraded = Store(self.store.filename)
+        self.assertEqual(upgraded.export()["records"], current["records"])
+        self.assertEqual(upgraded.export()["events"], current["events"])
+        upgraded.undo(events[-1]["id"], upgraded.view()["revision"])
+        self.assertEqual(upgraded.view()["records"][0]["data"]["load"], 3)
 
     def test_v6_records_receive_contact_and_load_defaults(self):
         self.project("Dịch vụ cũ")

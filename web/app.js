@@ -20,8 +20,10 @@ const states = {
   stopped: "Tắt server, ngưng vận hành", server_removed: "Đã backup và xóa server",
 };
 const inactiveProjectStates = new Set(["stopped", "server_removed"]);
-const projectLoads = { 0: "Không bận", 1: "Thấp", 2: "Vừa", 3: "Cao" };
-const workloadFormula = "Cộng điểm các dự án đang tham gia: Không bận = 0, Thấp = 1, Vừa = 2, Cao = 3. Mỗi dự án tính một lần. 0 = Không bận, 1 = Thấp, 2 = Vừa, 3 = Cao, từ 4 = Rất cao.";
+const projectStages = Object.keys(states);
+const scheduledProjectStates = new Set(projectStages.slice(0, projectStages.indexOf("operating")));
+const projectLoads = { 1: "Thấp", 2: "Trung", 3: "Cao", 4: "Rất cao" };
+const workloadFormula = "Điểm mỗi dự án là Thấp = 1, Trung = 2, Cao = 3, Rất cao = 4. Cộng điểm mỗi dự án một lần, kể cả khi có nhiều vai trò. Tổng 1 điểm là Thấp, 2 điểm là Trung, 3–4 điểm là Cao, từ 5 điểm là Quá tải.";
 const roles = { backend: "Dev Backend", frontend: "Dev Frontend", tester: "Tester", si: "SI", manager: "Manager", other: "Khác" };
 const goalTypes = { delivery: "Mục tiêu dự án", technical: "Mục tiêu kỹ thuật" };
 const riskStates = { open: "Đang theo dõi", mitigating: "Đang xử lý", resolved: "Đã xử lý" };
@@ -34,6 +36,7 @@ const fieldNames = {
   type: "Loại", date: "Ngày", score: "Điểm", likelihood: "Khả năng", impact: "Ảnh hưởng",
   mitigation: "Phương án xử lý", email: "Email", phone: "Số điện thoại", address: "Địa chỉ", load: "Độ bận dự án",
   source_id: "Mục gốc", gitlab_url: "Link GitLab", pinned: "Ghim dự án",
+  deadline: "Deadline", deadline_note: "Nội dung Deadline",
 };
 const titles = { home: "Tổng quan", projects: "Dự án", people: "Nhân sự", log: "Log",
   reports: "Báo cáo Excel", backup: "Sao lưu & dữ liệu" };
@@ -48,6 +51,7 @@ let grouped = {};
 let byProject = new Map();
 let glance = new Map();
 let leafProjects = new Set();
+let descendantLeaves = new Map();
 let dialogAction;
 let dialogInitialFields;
 let afterDiscard;
@@ -66,6 +70,7 @@ function esc(value) {
   })[char]);
 }
 const dateLabel = (day) => day ? new Intl.DateTimeFormat("vi-VN", { dateStyle: "medium", timeZone: "UTC" }).format(new Date(`${day}T00:00:00Z`)) : "—";
+const dayNumber = (day) => Date.parse(`${day}T00:00:00Z`) / 86400000;
 const timeLabel = (timestamp) => new Date(timestamp).toLocaleString("vi-VN", { dateStyle: "short", timeStyle: "short" });
 const text = (value) => esc(value || "—");
 const name = (id) => byId.get(id)?.data.name || "—";
@@ -81,6 +86,25 @@ const isHigh = (r) => r.status !== "resolved" && r.progress < 100 && severity(r)
 const badge = (value, tone = "") => `<span class="pill ${tone}">${esc(value)}</span>`;
 const countLabel = (number) => `Số lượng · ${number}`;
 const statusBadge = (status) => badge(states[status], status);
+const projectDeadline = (row) => scheduledProjectStates.has(row.data.status) ? row.data.deadline : null;
+
+function deadlineBadge(day) {
+  if (!day) return badge("Chưa có deadline");
+  const left = dayNumber(day) - dayNumber(state.today);
+  const tone = left < 0 ? "high" : left <= 3 ? "deadline-urgent" : left <= 7 ? "warn" : "";
+  const remaining = left < 0 ? "Quá hạn" : left === 0 ? "Hôm nay" : `Còn ${left} ngày`;
+  return badge(`${dateLabel(day)} · ${remaining}`, tone);
+}
+
+function projectOrder(a, b) {
+  if (a.data.pinned !== b.data.pinned) return a.data.pinned ? -1 : 1;
+  const first = projectDeadline(a);
+  const second = projectDeadline(b);
+  if (first === second) return 0;
+  if (!first) return 1;
+  if (!second) return -1;
+  return first.localeCompare(second);
+}
 const button = (caption, command, args = {}, style = "secondary") => {
   const attributes = Object.entries(args).map(([key, value]) => ` data-${key}="${esc(value)}"`).join("");
   return `<button type="button" class="button ${style}" data-command="${command}"${attributes}>${esc(caption)}</button>`;
@@ -116,13 +140,14 @@ async function api(path, data, download = false) {
 
 async function refresh() {
   const snapshot = await api("state");
-  if (snapshot.schema_version !== 7) throw new Error(restartMessage);
+  if (snapshot.schema_version !== 8) throw new Error(restartMessage);
   state = snapshot;
   leafProjects = new Set(snapshot.portfolio.leaf_projects);
   byId = new Map(state.records.map((row) => [row.id, row]));
   grouped = Object.fromEntries(Object.keys(labels).map((kind) => [kind, []]));
   byProject = new Map();
   glance = new Map();
+  descendantLeaves = new Map();
   for (const row of [...state.records, ...state.inherited]) {
     if (row.deleted) continue;
     grouped[row.kind].push(row);
@@ -134,8 +159,14 @@ async function refresh() {
     group.get(row.kind).push(row);
   }
   for (const row of grouped.project) {
+    if (leafProjects.has(row.id)) {
+      for (const ancestor of lineage(row.data.parent_id)) {
+        if (!descendantLeaves.has(ancestor.id)) descendantLeaves.set(ancestor.id, []);
+        descendantLeaves.get(ancestor.id).push(row);
+      }
+    }
     glance.set(row.id, {
-      progress: leafProjects.has(row.id) && row.data.status === "active" ? row.data.progress : null,
+      progress: scheduledProjectStates.has(row.data.status) ? row.data.progress : null,
       personCount: new Set(relevant(row.id, "assignment").filter((a) => isCurrent(a.data)).map((a) => a.data.person_id)).size,
       riskCount: relevant(row.id, "risk").filter((r) => isHigh(r.data)).length,
     });
@@ -183,7 +214,7 @@ function projectControls(row, manage) {
 
 function tree(rows, { root = null, match = () => true, maxDepth = Infinity, manage = false, readOnly = false } = {}) {
   const children = new Map();
-  for (const row of sorted(rows).sort((a, b) => Number(b.data.pinned) - Number(a.data.pinned))) {
+  for (const row of sorted(rows).sort(projectOrder)) {
     const key = row.data.parent_id;
     if (!children.has(key)) children.set(key, []);
     children.get(key).push(row);
@@ -208,17 +239,20 @@ function tree(rows, { root = null, match = () => true, maxDepth = Infinity, mana
       const toggle = manage && subtree ? `<button type="button" class="branch-toggle" data-project-branch="${row.id}"
         data-project-name="${esc(row.data.name)}" aria-expanded="${expanded}" aria-controls="${branchId}" aria-label="${label}" title="${label}"></button>` : "";
       const count = children.get(row.id)?.length || 0;
+      const { progress: percent } = glance.get(row.id);
       const drag = manage ? `<span class="project-drag-handle" draggable="true" data-project-drag="${row.id}"
         title="Kéo để đổi dự án cha" aria-hidden="true">⠿</span>` : "";
       return `<li>
-      <div class="tree-row${readOnly ? "" : " tree-row-actions"}${glance.get(row.id).progress === 100 ? " completed" : ""}"
+      <div class="tree-row${readOnly ? "" : " tree-row-actions"}${percent === 100 ? " completed" : ""}"
         ${manage ? `data-project-row="${row.id}"` : ""}>
         <div class="tree-info">${toggle || '<span class="nav-symbol folder" aria-hidden="true"></span>'}<div>
           <div class="project-title">${drag}<a class="link-strong" href="#/projects/${row.id}" draggable="false">${esc(row.data.name)}</a>
-            ${gitlabLink(row.data)}${count ? `<span class="tree-count">${count} mục con</span>` : ""}</div>
+            ${gitlabLink(row.data)}${count ? `<span class="tree-count">${count} mục con, ${descendantLeaves.get(row.id).length} dự án</span>` : ""}</div>
           ${(manage || depth === 0) && row.data.purpose ? `<span class="tree-subtitle record-text">${esc(row.data.purpose)}</span>` : ""}
+          ${percent === null ? "" : `<div class="tree-deadline">${deadlineBadge(row.data.deadline)}
+            ${row.data.deadline_note ? `<p class="record-text muted deadline-note">${esc(row.data.deadline_note)}</p>` : ""}</div>`}
         </div></div>
-        <div>${statusBadge(row.data.status)}</div><div>${progress(glance.get(row.id).progress)}
+        <div>${statusBadge(row.data.status)}</div><div>${progress(percent)}
           ${leafProjects.has(row.id) ? `<small class="muted project-load">Độ bận · ${projectLoads[row.data.load] ?? "Chưa đánh giá"}</small>` : ""}</div>
         ${readOnly ? "" : projectControls(row, manage)}
       </div>${subtree}</li>`;
@@ -419,8 +453,7 @@ function projectOverview(row, readOnly = false) {
   const metrics = glance.get(id);
   const review = dateSorted(relevant(id, "review").filter((item) => item.data.type === "project"))[0];
   const children = grouped.project.filter((project) => project.data.parent_id === id);
-  const descendants = grouped.project.filter((project) => leafProjects.has(project.id) &&
-    lineage(project.data.parent_id).some((ancestor) => ancestor.id === id));
+  const descendants = descendantLeaves.get(id) ?? [];
   const folder = !leafProjects.has(id);
   return `<div${folder ? "" : ' class="dual"'}><div>
     ${panel("Hồ sơ dự án", section(`<div class="summary-block"><h3>Mục đích</h3><p class="record-text">${text(row.data.purpose)}</p></div>
@@ -428,12 +461,14 @@ function projectOverview(row, readOnly = false) {
         <p id="${noteId}" class="record-text muted project-note">${text(row.data.note)}</p>
         <button type="button" class="button secondary compact project-note-toggle" data-note-toggle
           aria-controls="${noteId}" aria-expanded="false" hidden>Xem thêm</button>
-      </div>`), statusBadge(row.data.status))}
+      </div>
+      ${metrics.progress === null ? "" : `<div class="summary-block"><h3>Deadline</h3>${deadlineBadge(row.data.deadline)}
+        ${row.data.deadline_note ? `<p class="record-text deadline-note">${esc(row.data.deadline_note)}</p>` : ""}</div>
+        <div class="summary-block"><h3>Tiến độ dự án</h3>${progress(metrics.progress)}</div>`}`), statusBadge(row.data.status))}
     ${panel("Dự án con", statusCounts(projectCountsByStatus(descendants)) +
       (children.length ? tree(grouped.project, { root: id, manage: !readOnly, readOnly }) : empty("Chưa có dự án con")),
       readOnly ? "" : button("+ Dự án con", "edit", { kind: "project", project: id }), `${descendants.length} dự án trong nhánh`)}
-  </div>${folder ? "" : `<div>${panel("Theo dõi dự án", section(`${metrics.progress === null ? "" : `<div class="summary-block"><h3>Tiến độ dự án</h3>${progress(metrics.progress)}</div>`}
-      <div class="summary-block"><h3>Độ bận dự án</h3><p>${projectLoads[row.data.load] ?? "Chưa đánh giá"}</p></div>
+  </div>${folder ? "" : `<div>${panel("Theo dõi dự án", section(`<div class="summary-block"><h3>Độ bận dự án</h3><p>${projectLoads[row.data.load] ?? "Chưa đánh giá"}</p></div>
       <div class="summary-block"><a href="#/projects/${id}/team">Nhân sự đang phân công</a><p>${metrics.personCount}</p></div>
       <div class="summary-block"><a href="#/projects/${id}/risks">Rủi ro cao chưa xử lý xong</a><p>${metrics.riskCount}</p></div>
       <div class="summary-block"><a href="#/projects/${id}/reviews">Đánh giá dự án gần nhất</a><p>${review ? `${review.data.score}/5 · ${dateLabel(review.data.date)}` : "Chưa có đánh giá"}</p></div>`))}</div>`}</div>`;
@@ -628,7 +663,6 @@ function projectReviews(id) {
 
 function milestoneChart(rows) {
   const ordered = dateSorted(rows).reverse();
-  const dayNumber = (day) => Date.parse(`${day}T00:00:00Z`) / 86400000;
   const first = dayNumber(ordered[0].data.date);
   const last = dayNumber(ordered.at(-1).data.date);
   const start = first === last ? first - 1 : first;
@@ -664,10 +698,11 @@ function projectLog(id) {
 }
 
 function personWorkload(id) {
-  return state.portfolio.people[id] ?? { projects: [], score: 0, missing: 0, label: "Không bận" };
+  return state.portfolio.people[id] ?? { projects: [], score: 0, missing: 0, label: "Chưa tham gia dự án" };
 }
 
 function workloadLabel(load) {
+  if (!load.projects.length) return load.label;
   if (!load.missing) return `${load.label} · ${load.score} điểm`;
   return `${load.label} · ${load.score} điểm đã ghi nhận · ${load.missing} dự án chưa đánh giá`;
 }
@@ -753,7 +788,7 @@ function displayValue(key, row) {
   if (key === "status") return (row.kind === "project" ? states : riskStates)[value];
   if (key === "type") return (row.kind === "goal" ? goalTypes : reviewTypes)[value];
   if (key === "pinned") return value ? "Đã ghim" : "Chưa ghim";
-  if (["date", "due", "start", "end"].includes(key)) return dateLabel(value);
+  if (["date", "due", "start", "end", "deadline"].includes(key)) return dateLabel(value);
   return key === "progress" ? `${value}%` : value;
 }
 
@@ -1016,16 +1051,17 @@ function quickEditProject(id) {
       ${input("Tên dự án", "name", project.data.name, { required: true, maxlength: 180 })}
       ${projectStatusField(project.data)}
       ${projectLoadField(project.data)}
+      ${projectScheduleFields(project.data)}
       ${textarea("Mục đích", "purpose", project.data.purpose, 4000)}
       ${textarea("Ghi chú", "note", project.data.note, 10000)}
     </div>`, async (form) => {
       const data = { ...project.data, name: formValue(form, "name"), purpose: form.get("purpose"),
         note: form.get("note"), status: formValue(form, "status"), load: projectLoadValue(form),
-        progress: Number(form.get("progress") ?? project.data.progress) };
+        ...projectScheduleValues(form, project.data) };
       const result = await api("save", { revision, id, kind: "project", data });
       return { message: "Đã lưu thông tin dự án.", refresh: true, highlight: result.event ? id : null };
     });
-  toggleProjectProgress(project.data.status);
+  toggleProjectSchedule(project.data.status);
 }
 
 async function toggleProjectPin(id) {
@@ -1087,8 +1123,23 @@ function projectStatusField(data) {
   const items = Object.keys(states).map((status) =>
     `<option value="${status}"${status === selected ? " selected" : ""}>${statusBadge(status)}</option>`).join("");
   return `<label class="control">Trạng thái<select class="project-status-picker" name="status" aria-label="Trạng thái">
-    <button type="button"><selectedcontent></selectedcontent></button>${items}</select></label>` +
-    `<div id="project-progress">${progressInput(data.progress)}</div>`;
+    <button type="button"><selectedcontent></selectedcontent></button>${items}</select></label>`;
+}
+
+function projectScheduleFields(data) {
+  return `<div id="project-schedule" class="form-grid wide">
+    ${input("Deadline", "deadline", data.deadline, { type: "date", max: "9999-12-31" })}
+    ${progressInput(data.progress)}
+    ${textarea("Nội dung Deadline", "deadline_note", data.deadline_note, 10000)}
+  </div>`;
+}
+
+function projectScheduleValues(form, previous) {
+  return {
+    progress: Number(form.get("progress") ?? previous.progress ?? 0),
+    deadline: form.has("deadline") ? form.get("deadline") || null : previous.deadline ?? null,
+    deadline_note: form.get("deadline_note") ?? previous.deadline_note ?? "",
+  };
 }
 
 function projectLoadField(data) {
@@ -1141,6 +1192,7 @@ function recordForm(args) {
     project: () => nameInput("Tên dự án") + projectStatusField(d) + projectLoadField(d) +
       select("Dự án cha", "parent_id", projectOptions((item) => !row || !lineage(item.id).some((item) => item.id === row.id)),
         row ? d.parent_id : args.project, "Dự án cấp cao nhất") +
+      projectScheduleFields(d) +
       input("Link GitLab", "gitlab_url", d.gitlab_url, { type: "url", maxlength: 2048, placeholder: "https://gitlab.example.com/nhom/du-an" }) +
       textarea("Mục đích", "purpose", d.purpose, 4000) + note,
     person: () => nameInput("Họ và tên") +
@@ -1188,6 +1240,7 @@ function recordForm(args) {
         data.note = form.get("note");
         data.purpose = form.get("purpose");
         data.load = projectLoadValue(form);
+        Object.assign(data, projectScheduleValues(form, d));
       }
       if (kind === "person") data.address = form.get("address");
       for (const key of ["progress", "likelihood", "impact", "score"]) {
@@ -1197,7 +1250,6 @@ function recordForm(args) {
         if (key in data && !data[key]) data[key] = null;
       }
       if (kind === "review" && data.type === "project") data.person_id = null;
-      if (kind === "project") data.progress ??= d.progress ?? 0;
       if (kind === "assignment") {
         data.roles = form.getAll("roles");
         if (!row && !data.roles.length) throw new Error("Hãy chọn ít nhất một vai trò.");
@@ -1207,13 +1259,13 @@ function recordForm(args) {
       return { message: result.event ? "Đã lưu thay đổi." : "Nội dung đã được lưu.", refresh: true,
         highlight: kind === "project" && result.event ? result.record.id : null };
     });
-  if (kind === "project") toggleProjectProgress($("#dialog-fields select[name=status]").value);
+  if (kind === "project") toggleProjectSchedule($("#dialog-fields select[name=status]").value);
 }
 
-function toggleProjectProgress(status) {
-  const field = $("#project-progress");
-  field.hidden = status !== "active";
-  for (const input of field.querySelectorAll("input")) input.disabled = field.hidden;
+function toggleProjectSchedule(status) {
+  const field = $("#project-schedule");
+  field.hidden = !scheduledProjectStates.has(status);
+  for (const input of field.querySelectorAll("input, textarea")) input.disabled = field.hidden;
 }
 
 function editInherited(id) {
@@ -1570,8 +1622,8 @@ document.addEventListener("change", (event) => {
     const items = $("#history-items");
     items.innerHTML = filteredHistory(items.dataset.project);
   }
-  if (field.form === dialogForm && field.name === "status" && $("#project-progress")) {
-    toggleProjectProgress(field.value);
+  if (field.form === dialogForm && field.name === "status" && $("#project-schedule")) {
+    toggleProjectSchedule(field.value);
   }
   if (field.form?.id === "dialog-form" && field.name === "mode") {
     const show = field.value === "temporary";
