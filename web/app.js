@@ -39,6 +39,7 @@ const fieldNames = {
   role: "Vai trò", start: "Bắt đầu", end: "Kết thúc", progress: "Tiến độ", due: "Hạn",
   type: "Loại", date: "Ngày", score: "Điểm", likelihood: "Khả năng", impact: "Ảnh hưởng",
   mitigation: "Phương án xử lý", email: "Email", phone: "Số điện thoại", address: "Địa chỉ", load: "Độ bận dự án",
+  role_loads: "Độ bận theo vai trò",
   source_id: "Mục gốc", gitlab_url: "Link GitLab", pinned: "Ghim dự án",
   deadline: "Deadline", deadline_note: "Nội dung Deadline",
   low_points: "Điểm dự án mức Thấp", medium_points: "Điểm dự án mức Trung",
@@ -147,7 +148,7 @@ async function api(path, data, download = false) {
 
 async function refresh() {
   const snapshot = await api("state");
-  if (snapshot.schema_version !== 9) throw new Error(restartMessage);
+  if (snapshot.schema_version !== 10) throw new Error(restartMessage);
   state = snapshot;
   leafProjects = new Set(snapshot.portfolio.leaf_projects);
   byId = new Map(state.records.map((row) => [row.id, row]));
@@ -219,6 +220,12 @@ function projectControls(row, manage) {
     </div>`;
 }
 
+function projectWorkloadText(row) {
+  if (leafProjects.has(row.id)) return `Độ bận · ${projectLoads[row.data.load ?? defaultProjectLoad]}`;
+  const { level, score } = state.portfolio.branch_workloads[row.id];
+  return level === null ? "Không có dự án con đang mở" : `Độ bận tổng hợp · ${projectLoads[level]} · ${score} điểm`;
+}
+
 function tree(rows, { root = null, match = () => true, maxDepth = Infinity, manage = false, readOnly = false } = {}) {
   const children = new Map();
   for (const row of sorted(rows).sort(projectOrder)) {
@@ -260,7 +267,7 @@ function tree(rows, { root = null, match = () => true, maxDepth = Infinity, mana
             ${row.data.deadline_note ? `<p class="record-text muted deadline-note">${esc(row.data.deadline_note)}</p>` : ""}</div>`}
         </div></div>
         <div>${statusBadge(row.data.status)}</div><div>${progress(percent)}
-          ${leafProjects.has(row.id) ? `<small class="muted project-load">Độ bận · ${projectLoads[row.data.load ?? defaultProjectLoad]}</small>` : ""}</div>
+          <small class="muted project-load">${projectWorkloadText(row)}</small></div>
         ${readOnly ? "" : projectControls(row, manage)}
       </div>${subtree}</li>`;
     }).join("")}</ul>`;
@@ -462,6 +469,7 @@ function projectOverview(row, readOnly = false) {
   const children = grouped.project.filter((project) => project.data.parent_id === id);
   const descendants = descendantLeaves.get(id) ?? [];
   const folder = !leafProjects.has(id);
+  const overrides = Object.entries(roles).filter(([role]) => Object.hasOwn(row.data.role_loads, role));
   return `<div${folder ? "" : ' class="dual"'}><div>
     ${panel("Hồ sơ dự án", section(`<div class="summary-block"><h3>Mục đích</h3><p class="record-text">${text(row.data.purpose)}</p></div>
       <div class="summary-block"><h3>Ghi chú</h3>
@@ -469,6 +477,7 @@ function projectOverview(row, readOnly = false) {
         <button type="button" class="button secondary compact project-note-toggle" data-note-toggle
           aria-controls="${noteId}" aria-expanded="false" hidden>Xem thêm</button>
       </div>
+      ${folder ? `<div class="summary-block"><p>${projectWorkloadText(row)}</p></div>` : ""}
       ${metrics.progress === null ? "" : `<div class="summary-block"><h3>Deadline</h3>${deadlineBadge(row.data.deadline)}
         ${row.data.deadline_note ? `<p class="record-text deadline-note">${esc(row.data.deadline_note)}</p>` : ""}</div>
         <div class="summary-block"><h3>Tiến độ dự án</h3>${progress(metrics.progress)}</div>`}`), statusBadge(row.data.status))}
@@ -476,6 +485,8 @@ function projectOverview(row, readOnly = false) {
       (children.length ? tree(grouped.project, { root: id, manage: !readOnly, readOnly }) : empty("Chưa có dự án con")),
       readOnly ? "" : button("+ Dự án con", "edit", { kind: "project", project: id }), `${descendants.length} dự án trong nhánh`)}
   </div>${folder ? "" : `<div>${panel("Theo dõi dự án", section(`<div class="summary-block"><h3>Độ bận dự án</h3><p>${projectLoads[row.data.load ?? defaultProjectLoad]}</p></div>
+      ${overrides.length ? `<div class="summary-block"><h3>Độ bận theo vai trò</h3><div class="status-line">${overrides.map(([role]) =>
+        projectRoleLoadBadge(row.data, role)).join("")}</div></div>` : ""}
       <div class="summary-block"><a href="#/projects/${id}/team">Nhân sự đang phân công</a><p>${metrics.personCount}</p></div>
       <div class="summary-block"><a href="#/projects/${id}/risks">Rủi ro cao chưa xử lý xong</a><p>${metrics.riskCount}</p></div>
       <div class="summary-block"><a href="#/projects/${id}/reviews">Đánh giá dự án gần nhất</a><p>${review ? `${review.data.score}/5 · ${dateLabel(review.data.date)}` : "Chưa có đánh giá"}</p></div>`))}</div>`}</div>`;
@@ -589,11 +600,24 @@ function assignmentDescription(a) {
     ${a.note ? `<p class="record-text">${esc(a.note)}</p>` : ""}`;
 }
 
+function projectRoleLoadBadge(data, role) {
+  const level = projectLoads[data.role_loads[role] ?? data.load ?? defaultProjectLoad];
+  return badge(`${roles[role]} · ${level}`, workloadTones[level]);
+}
+
+function assignmentRoleBadge(project, role, phase, showPhase = false) {
+  const { data } = byId.get(project);
+  if (phase === 0 && leafProjects.has(project) && !inactiveProjectStates.has(data.status)) {
+    return projectRoleLoadBadge(data, role);
+  }
+  return badge(showPhase && phase !== 0 ? `${roles[role]} · ${assignmentPhases[phase]}` : roles[role], phase === 0 ? "info" : "");
+}
+
 function assignmentRow(row, title = "", workload = "") {
   const a = row.data;
   const phase = assignmentPhase(a);
   return listRow(`<div class="status-line">${title ? `<h3>${title}</h3>` : ""}${workload}
-    ${badge(roles[a.role], "info")}${badge(assignmentPhases[phase], phase === 0 ? "success" : "")}</div>
+    ${assignmentRoleBadge(a.project_id, a.role, phase)}${badge(assignmentPhases[phase], phase === 0 ? "success" : "")}</div>
     ${assignmentDescription(a)}`, assignmentActions(row));
 }
 
@@ -620,7 +644,7 @@ function projectAssignmentList(rows) {
       phases.set(data.role, Math.min(phase, phases.get(data.role) ?? phase));
     }
     const tags = [...phases].sort((a, b) => a[1] - b[1]).map(([role, phase]) =>
-      badge(phase === 0 ? roles[role] : `${roles[role]} · ${assignmentPhases[phase]}`, phase === 0 ? "info" : "")).join("");
+      assignmentRoleBadge(first.data.project_id, role, phase, true)).join("");
     const samePeriod = assignments.every(({ data }) => data.start === first.data.start && data.end === first.data.end);
     return listRow(`<div class="status-line"><h3>${personLink(person)}</h3>${workload}${tags}</div>
       <details class="assignment-details"><summary>Chi tiết phân công</summary>
@@ -715,7 +739,8 @@ function workloadFormula() {
   const pointText = Object.entries(workloadPointLabels).map(([key, label]) => `${label} = ${current[key]}`).join(", ");
   const range = (first, last) => first === last ? `${first}` : `${first}–${last}`;
   return `<p>Điểm theo mức dự án · ${pointText}.</p>
-    <p>Cộng điểm các dự án lá đang mở có phân công đang hiệu lực, mỗi dự án một lần dù có nhiều vai trò.</p>
+    <p>Cộng điểm theo vai trò đang hiệu lực ở các dự án lá đang mở. Vai trò dùng mức chung của dự án nếu chưa đặt riêng.
+      Với nhiều vai trò trong một dự án, chỉ tính mức cao nhất.</p>
     <p>Xếp loại theo tổng điểm · Thấp ${range(0, current.medium_from - 1)}, Trung ${range(current.medium_from, current.high_from - 1)},
       Cao ${range(current.high_from, current.overload_from - 1)}, Quá tải từ ${current.overload_from}.</p>`;
 }
@@ -767,6 +792,11 @@ function relatedProjects(event) {
   })));
 }
 
+function sameFieldValue(key, first, second) {
+  if (key === "role_loads") return Object.keys(roles).every((role) => first?.[role] === second?.[role]);
+  return first === second;
+}
+
 function importantEvent(event) {
   if (event.action === "transfer") return true;
   return event.changes.some(({ before, after }) => {
@@ -776,7 +806,9 @@ function importantEvent(event) {
     const reachedDone = (previous?.progress === 100) !== (current.progress === 100);
     switch (after.kind) {
       case "project":
-        return addedOrRemoved || previous.status !== current.status || previous.parent_id !== current.parent_id || reachedDone;
+        return addedOrRemoved || previous.status !== current.status || previous.parent_id !== current.parent_id || reachedDone ||
+          !sameFieldValue("load", previous.load ?? defaultProjectLoad, current.load ?? defaultProjectLoad) ||
+          !sameFieldValue("role_loads", previous.role_loads, current.role_loads);
       case "milestone":
       case "workload_settings":
         return true;
@@ -798,6 +830,8 @@ function displayValue(key, row) {
   const value = row?.data[key];
   if (key === "load" && row) return projectLoads[value ?? defaultProjectLoad];
   if (value === null || value === undefined || value === "") return "—";
+  if (key === "role_loads") return Object.entries(roles).filter(([role]) => Object.hasOwn(value, role))
+    .map(([role, label]) => `${label} · ${projectLoads[value[role]]}`).join("\n") || "Theo mức dự án";
   if (key.endsWith("_id")) return name(value);
   if (key === "role") return roles[value];
   if (key === "status") return (row.kind === "project" ? states : riskStates)[value];
@@ -815,7 +849,7 @@ function recordName(row) {
 
 function diff(change) {
   const { before, after } = change;
-  const diffs = Object.keys(after.data).filter((key) => before?.data[key] !== after.data[key]).map((key) =>
+  const diffs = Object.keys(after.data).filter((key) => !sameFieldValue(key, before?.data[key], after.data[key])).map((key) =>
     `<dt>${fieldNames[key]}</dt><dd class="before">${esc(displayValue(key, before))}</dd><dd class="after">${esc(displayValue(key, after))}</dd>`);
   if (!before || before.deleted !== after.deleted) {
     diffs.unshift(`<dt>Bản ghi</dt><dd class="before">${before ? before.deleted ? "Đã xóa mềm" : "Đang lưu" : "Chưa có"}</dd>
@@ -832,7 +866,7 @@ function timeline(events, detailed = true) {
     const currentlyApplicable = event.changes.every(({ after }) => {
       const current = byId.get(after.id);
       return current && current.deleted === after.deleted &&
-        Object.keys(after.data).every((key) => current.data[key] === after.data[key]);
+        Object.keys(after.data).every((key) => sameFieldValue(key, current.data[key], after.data[key]));
     });
     const title = `${actionNames[event.action]} ${event.action === "transfer" ? "nhân sự" : labels[first.kind].toLocaleLowerCase("vi")}`;
     return `<li class="timeline-item"><div class="timeline-head"><div><div class="timeline-title">${esc(title)} · ${esc(recordName(first))}</div>
@@ -1065,13 +1099,13 @@ function quickEditProject(id) {
     `<div class="form-stack">
       ${input("Tên dự án", "name", project.data.name, { required: true, maxlength: 180 })}
       ${projectStatusField(project.data)}
-      ${projectLoadField(project.data)}
+      ${projectLoadFields(project)}
       ${projectScheduleFields(project.data)}
       ${textarea("Mục đích", "purpose", project.data.purpose, 4000)}
       ${textarea("Ghi chú", "note", project.data.note, 10000)}
     </div>`, async (form) => {
       const data = { ...project.data, name: formValue(form, "name"), purpose: form.get("purpose"),
-        note: form.get("note"), status: formValue(form, "status"), load: Number(form.get("load")),
+        note: form.get("note"), status: formValue(form, "status"), ...projectLoadValues(form),
         ...projectScheduleValues(form, project.data) };
       const result = await api("save", { revision, id, kind: "project", data });
       return { message: "Đã lưu thông tin dự án.", refresh: true, highlight: result.event ? id : null };
@@ -1157,12 +1191,27 @@ function projectScheduleValues(form, previous) {
   };
 }
 
-function projectLoadField(data) {
+function projectLoadFields(row) {
+  if (row && !leafProjects.has(row.id)) return `<p class="wide muted text-small">${projectWorkloadText(row)}</p>`;
+  const data = row?.data ?? {};
   const current = data.load ?? defaultProjectLoad;
   return `<fieldset class="wide"><legend>Độ bận dự án</legend><div class="project-load-options">
     ${Object.entries(projectLoads).map(([level, label]) => `<label class="pill ${workloadTones[label]}">
       <input type="radio" name="load" value="${level}"${Number(level) === current ? " checked" : ""} required>${label}</label>`).join("")}
-  </div></fieldset>`;
+    </div><details class="workload-formula"><summary>Độ bận theo vai trò</summary>
+      <div class="form-grid role-load-fields">${Object.entries(roles).map(([role, label]) =>
+        select(label, `role_load_${role}`, projectLoads, data.role_loads?.[role], "Theo mức dự án")).join("")}</div>
+    </details></fieldset>`;
+}
+
+function projectLoadValues(form) {
+  if (!form.has("load")) return {};
+  const roleLoads = {};
+  for (const role of Object.keys(roles)) {
+    const level = formValue(form, `role_load_${role}`);
+    if (level) roleLoads[role] = Number(level);
+  }
+  return { load: Number(form.get("load")), role_loads: roleLoads };
 }
 
 function editWorkloadSettings() {
@@ -1221,7 +1270,7 @@ function recordForm(args) {
   const nameInput = (title) => input(title, "name", d.name, { required: true, maxlength: 180 });
   const note = textarea("Ghi chú", "note", d.note, 10000);
   const fields = {
-    project: () => nameInput("Tên dự án") + projectStatusField(d) + projectLoadField(d) +
+    project: () => nameInput("Tên dự án") + projectStatusField(d) + projectLoadFields(row) +
       select("Dự án cha", "parent_id", projectOptions((item) => !row || !lineage(item.id).some((item) => item.id === row.id)),
         row ? d.parent_id : args.project, "Dự án cấp cao nhất") +
       projectScheduleFields(d) +
@@ -1267,12 +1316,12 @@ function recordForm(args) {
   const revision = state.revision;
   openDialog(`${row ? "Sửa" : "Thêm"} ${labels[kind].toLocaleLowerCase("vi")}`,
     `<div class="form-grid">${fields[kind]()}</div>`, async (form) => {
-      const data = Object.fromEntries([...form.keys()].map((key) => [key, formValue(form, key)]));
+      const keys = [...form.keys()].filter((key) => !key.startsWith("role_load_"));
+      const data = Object.fromEntries(keys.map((key) => [key, formValue(form, key)]));
       if (kind === "project") {
         data.note = form.get("note");
         data.purpose = form.get("purpose");
-        data.load = Number(form.get("load"));
-        Object.assign(data, projectScheduleValues(form, d));
+        Object.assign(data, projectLoadValues(form), projectScheduleValues(form, d));
       }
       if (kind === "person") data.address = form.get("address");
       for (const key of ["progress", "likelihood", "impact", "score"]) {

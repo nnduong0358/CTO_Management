@@ -5,7 +5,7 @@ from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 FORMAT = "cto-workspace"
-VERSION = 9
+VERSION = 10
 
 ROLES = {
     "backend": "Dev Backend", "frontend": "Dev Frontend", "tester": "Tester",
@@ -142,8 +142,21 @@ def pinned(value):
     return value
 
 
+PROJECT_LOAD = integer("Độ bận dự án", min(PROJECT_LOADS), max(PROJECT_LOADS))
+
+
 def project_load(value):
-    return None if value is None else integer("Độ bận dự án", min(PROJECT_LOADS), max(PROJECT_LOADS))(value)
+    return None if value is None else PROJECT_LOAD(value)
+
+
+def role_loads(value):
+    if not isinstance(value, dict) or not value.keys() <= ROLES.keys():
+        raise DomainError("Độ bận theo vai trò không hợp lệ.")
+    return {role: PROJECT_LOAD(load) for role, load in value.items()}
+
+
+def effective_project_load(project, role=None):
+    return project["role_loads"].get(role, project["load"] or DEFAULT_PROJECT_LOAD)
 
 
 TITLE = string("Tên", 180, True)
@@ -155,7 +168,7 @@ FIELDS = {
                 "note": string("Ghi chú", 10000, preserve_format=True), "status": choice("Trạng thái", PROJECT_STATES),
                 "parent_id": reference("Dự án cha"), "progress": PROGRESS, "gitlab_url": gitlab_url,
                 "pinned": pinned, "load": project_load, "deadline": day("Deadline"),
-                "deadline_note": string("Nội dung Deadline", 10000, preserve_format=True)},
+                "deadline_note": string("Nội dung Deadline", 10000, preserve_format=True), "role_loads": role_loads},
     "person": {"name": TITLE, "email": string("Email", 254), "phone": string("Số điện thoại", 60),
                "address": string("Địa chỉ", 1000, preserve_format=True), "note": NOTE},
     "assignment": {"project_id": reference("Dự án", True), "person_id": reference("Nhân sự", True),
@@ -204,29 +217,43 @@ def active_on(assignment, when):
 
 
 def portfolio_stats(records, when):
-    projects = {row["id"]: row["data"] for row in records if row["kind"] == "project" and not row["deleted"]}
-    leaves = projects.keys() - {project["parent_id"] for project in projects.values()}
+    projects = {row["id"]: row for row in records if row["kind"] == "project" and not row["deleted"]}
+    leaves = projects.keys() - {row["data"]["parent_id"] for row in projects.values()}
+    open_leaves = {key for key in leaves if projects[key]["data"]["status"] not in INACTIVE_PROJECT_STATES}
     settings = next((row for row in records if row["kind"] == "workload_settings" and not row["deleted"]), None)
     values = settings["data"] if settings else DEFAULT_WORKLOAD_SETTINGS
     points = {level: values[key] for level, key in WORKLOAD_POINTS.items()}
-    participating = defaultdict(set)
+    branch_scores = defaultdict(int)
+    for key in open_leaves:
+        score = points[effective_project_load(projects[key]["data"])]
+        for parent in ancestors(key, projects):
+            branch_scores[parent] += score
+    branch_workloads = {}
+    for key in projects.keys() - leaves:
+        score = branch_scores[key]
+        level = next((level for level in reversed(points) if score >= points[level]), None)
+        branch_workloads[key] = {"score": score, "level": level}
+
+    participating = defaultdict(dict)
     for row in records:
         if row["kind"] != "assignment" or row["deleted"]:
             continue
         data = row["data"]
         key = data["project_id"]
-        if key in leaves and projects[key]["status"] not in INACTIVE_PROJECT_STATES and active_on(data, when):
-            participating[data["person_id"]].add(key)
+        if key in open_leaves and active_on(data, when):
+            person_projects = participating[data["person_id"]]
+            load = effective_project_load(projects[key]["data"], data["role"])
+            person_projects[key] = max(person_projects.get(key, 0), points[load])
 
     people = {}
     for row in records:
         if row["kind"] != "person" or row["deleted"]:
             continue
-        keys = participating[row["id"]]
-        score = sum(points[projects[key]["load"] or DEFAULT_PROJECT_LOAD] for key in keys)
+        person_projects = participating[row["id"]]
+        score = sum(person_projects.values())
         label = next((label for label, key in reversed(WORKLOAD_THRESHOLDS.items()) if score >= values[key]), "Thấp")
-        people[row["id"]] = {"projects": sorted(keys), "score": score, "label": label}
-    return {"leaf_projects": sorted(leaves), "people": people, "workload_settings": {
+        people[row["id"]] = {"projects": sorted(person_projects), "score": score, "label": label}
+    return {"leaf_projects": sorted(leaves), "people": people, "branch_workloads": branch_workloads, "workload_settings": {
         "id": settings["id"] if settings else None, "current": values, "defaults": DEFAULT_WORKLOAD_SETTINGS,
     }}
 

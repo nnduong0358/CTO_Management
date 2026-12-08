@@ -227,6 +227,7 @@ progress::-moz-progress-bar { background: #6357e7; border-radius: 9px; }
 .project-load-options label { gap: 5px; border: 1px solid transparent; cursor: pointer; }
 .project-load-options label:has(:checked) { border-color: currentColor; }
 .project-load-options input { accent-color: currentColor; width: auto; margin: 0; }
+.role-load-fields { margin-top: 8px; }
 .diff { padding: 10px 0 0; }
 .diff dl { display: grid; grid-template-columns: minmax(96px, .37fr) minmax(0, 1fr) minmax(0, 1fr); gap: 5px 10px; margin: 5px 0 13px; font-size: .85rem; }
 .diff dt, .diff dd { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }

@@ -153,6 +153,84 @@ class WorkspaceTest(unittest.TestCase):
         self.assertEqual(self.store.view()["portfolio"], portfolio)
         validate_snapshot(self.store.export())
 
+    def test_role_loads_and_branch_totals_use_open_leaf_projects(self):
+        root = self.project("Danh mục")
+        branch = self.project("Nhóm dịch vụ", root["id"])
+        app = self.project("Ứng dụng", branch["id"])
+        other = self.project("Ứng dụng phụ", root["id"])
+        stopped = self.project("Ứng dụng cũ", branch["id"])
+        people = {name: self.save("person", name=name, email="", note="")["record"]["id"]
+                  for name in ("Tester", "Dev", "Hai vai trò")}
+        self.save("project", root["id"], **(root["data"] | {"load": 4}))
+        self.save("project", branch["id"], **(branch["data"] | {"load": 4}))
+        self.save("project", stopped["id"], **(stopped["data"] | {"load": 4, "status": "stopped"}))
+        saved = self.save("project", app["id"], **(app["data"] | {"load": 2, "role_loads": {
+            "tester": 3, "backend": 1, "manager": 4,
+        }}))
+        for person, project, roles, start in [
+            ("Tester", app, ["tester"], "2026-01-01"),
+            ("Dev", app, ["backend"], "2026-01-01"),
+            ("Hai vai trò", app, ["backend", "tester"], "2026-01-01"),
+            ("Hai vai trò", app, ["manager"], "2026-12-09"),
+            ("Hai vai trò", other, ["tester"], "2026-01-01"),
+            ("Hai vai trò", stopped, ["tester"], "2026-01-01"),
+        ]:
+            self.save("assignment", project_id=project["id"], person_id=people[person], roles=roles,
+                      start=start, end=None, note="")
+        with patch("cto.domain.today", return_value="2026-12-08"):
+            portfolio = self.store.view()["portfolio"]
+            self.assertEqual({name: portfolio["people"][key]["score"] for name, key in people.items()},
+                             {"Tester": 3, "Dev": 1, "Hai vai trò": 4})
+            self.assertEqual(portfolio["branch_workloads"], {
+                root["id"]: {"score": 3, "level": 3},
+                branch["id"]: {"score": 2, "level": 2},
+            })
+            workbook = report(self.store.view(), "projects", [root["id"]], include_children=True)
+            with ZipFile(io.BytesIO(workbook)) as book:
+                sheet = book.read("xl/worksheets/sheet1.xml").decode()
+                self.assertIn("Tester · Cao", sheet)
+                self.assertIn("Dev Backend · Thấp", sheet)
+                self.assertIn('<c r="Q2"><v>3</v></c>', sheet)
+
+            current = saved["record"]["data"]
+            for invalid in ({"unrecognized": 4}, {"tester": 0}, {"tester": None}):
+                with self.assertRaises(d.DomainError):
+                    self.save("project", app["id"], **(current | {"role_loads": invalid}))
+            self.save("workload_settings", **(d.DEFAULT_WORKLOAD_SETTINGS | {
+                "low_points": 2, "medium_points": 5, "high_points": 8, "very_high_points": 13,
+            }))
+            total = self.store.view()["portfolio"]["branch_workloads"]
+            self.assertEqual(total[root["id"]], {"score": 7, "level": 2})
+            self.store.undo(saved["event"]["id"], self.revision)
+            self.assertEqual(self.store.view()["portfolio"]["people"][people["Tester"]]["score"], 2)
+            self.save("project", app["id"], **(app["data"] | {"status": "stopped"}))
+            self.assertEqual(self.store.view()["portfolio"]["branch_workloads"][branch["id"]],
+                             {"score": 0, "level": None})
+        validate_snapshot(self.store.export())
+
+    def test_v9_projects_get_empty_role_loads_without_losing_history(self):
+        project = self.project("Ứng dụng cũ")
+        self.save("project", project["id"], **(project["data"] | {"load": 3}))
+        current = self.store.export()
+        previous = copy.deepcopy(current)
+        previous["schema_version"] = 9
+        historical = [row for event in previous["events"] for change in event["changes"]
+                      for row in (change["before"], change["after"]) if row is not None]
+        for row in previous["records"] + historical:
+            del row["data"]["role_loads"]
+        records, events = validate_snapshot(previous)
+        self.assertEqual(list(records.values()), current["records"])
+        self.assertEqual(events, current["events"])
+        with self.store.connection(write=True) as conn:
+            for row in previous["records"]:
+                self.store._write_record(conn, row)
+            for event in previous["events"]:
+                conn.execute("UPDATE events SET payload=? WHERE id=?", (json.dumps(event), event["id"]))
+            conn.execute("PRAGMA user_version=9")
+        upgraded = Store(self.store.filename)
+        self.assertEqual(upgraded.export()["records"], current["records"])
+        self.assertEqual(upgraded.export()["events"], current["events"])
+
     def test_deadline_and_progress_survive_project_status_changes(self):
         draft = self.project("Dự án chuẩn bị")
         data = {key: value for key, value in draft["data"].items() if key not in {"deadline", "deadline_note"}}

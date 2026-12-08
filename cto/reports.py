@@ -140,12 +140,17 @@ def report(view, scope, requested, include_children, person_id=None):
     if scope != "people":
         rows = [["Dự án", "Dự án cha", "Mục đích", "Ghi chú", "Trạng thái", "Tiến độ",
                  "Nhân sự hiện tại", "Mục tiêu quá hạn", "Rủi ro ≥ 15", "Đánh giá mới nhất (1–5)", "Ngày đánh giá",
-                 "Link GitLab", "Độ bận dự án", "Deadline", "Nội dung Deadline"]]
+                 "Link GitLab", "Độ bận dự án", "Deadline", "Nội dung Deadline",
+                 "Độ bận theo vai trò", "Điểm độ bận tổng hợp"]]
         for key in projects:
             data = records[key]["data"]
             related = by_project[key]
             goals = related["goal"]
             leaf = key in leaves
+            branch = stats["branch_workloads"].get(key)
+            load = d.effective_project_load(data) if leaf else branch["level"]
+            role_loads = ", ".join(f"{label} · {d.PROJECT_LOADS[data['role_loads'][role]]}"
+                                   for role, label in d.ROLES.items() if role in data["role_loads"]) if leaf else None
             scheduled = data["status"] in d.SCHEDULED_PROJECT_STATES
             progress = data["progress"] / 100 if scheduled else None
             reviews = [r["data"] for r in related["review"] if r["data"]["type"] == "project"]
@@ -159,8 +164,9 @@ def report(view, scope, requested, include_children, person_id=None):
             rows.append([display_paths[key], name(data["parent_id"]), data["purpose"], data["note"],
                          d.PROJECT_STATES[data["status"]], progress,
                          *metrics, latest.get("score") if leaf else None, latest.get("date") if leaf else None,
-                         data["gitlab_url"], d.PROJECT_LOADS[data["load"] or d.DEFAULT_PROJECT_LOAD] if leaf else None,
-                         data["deadline"] if scheduled else None, data["deadline_note"] if scheduled else None])
+                         data["gitlab_url"], d.PROJECT_LOADS.get(load),
+                         data["deadline"] if scheduled else None, data["deadline_note"] if scheduled else None,
+                         role_loads, branch["score"] if branch else None])
         sheets.append(("Dự án", rows, (6,)))
         details = [
             ("goal", "Mục tiêu", ["Mục tiêu", "Loại", "Tiến độ", "Hạn", "Ghi chú"],

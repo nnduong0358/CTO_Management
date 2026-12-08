@@ -20,7 +20,8 @@ CREATE TABLE events (
 );
 """
 ACTIONS = {"create", "update", "delete", "close", "reopen", "transfer", "undo"}
-OPTIONAL_FIELDS = {"project": {"gitlab_url": "", "pinned": False, "load": None, "deadline": None, "deadline_note": ""},
+OPTIONAL_FIELDS = {"project": {"gitlab_url": "", "pinned": False, "load": None, "deadline": None, "deadline_note": "",
+                               "role_loads": {}},
                    "person": {"phone": "", "address": ""}}
 
 
@@ -407,6 +408,8 @@ def _row_shape(row, version):
         if data.get("load") is not None:
             data["load"] = d.integer("Độ bận dự án", 0, 3)(data["load"]) + 1
         row = {**row, "data": data}
+    if version < 10 and row["kind"] == "project":
+        row = {**row, "data": {"role_loads": {}, **row["data"]}}
     if d.normalize(row["kind"], row["data"]) != row["data"]:
         raise d.DomainError("Bản ghi trong bản sao lưu không hợp lệ.")
     return row
