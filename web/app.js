@@ -58,6 +58,7 @@ let draggedProjectId = null;
 let projectDropTarget = null;
 const projectNoteObserver = new ResizeObserver((entries) => entries.forEach(({ target }) => syncProjectNote(target)));
 let previewTrigger = null;
+let previewHideTimer;
 
 function esc(value) {
   return String(value ?? "").replace(/[&<>"']/g, (char) => ({
@@ -207,13 +208,14 @@ function tree(rows, { root = null, match = () => true, maxDepth = Infinity, mana
       const toggle = manage && subtree ? `<button type="button" class="branch-toggle" data-project-branch="${row.id}"
         data-project-name="${esc(row.data.name)}" aria-expanded="${expanded}" aria-controls="${branchId}" aria-label="${label}" title="${label}"></button>` : "";
       const count = children.get(row.id)?.length || 0;
-      const drag = manage ? ` draggable="true" data-project-drag="${row.id}"` : "";
+      const drag = manage ? `<span class="project-drag-handle" draggable="true" data-project-drag="${row.id}"
+        title="Kéo để đổi dự án cha" aria-hidden="true">⠿</span>` : "";
       return `<li>
       <div class="tree-row${readOnly ? "" : " tree-row-actions"}${glance.get(row.id).progress === 100 ? " completed" : ""}"
         ${manage ? `data-project-row="${row.id}"` : ""}>
         <div class="tree-info">${toggle || '<span class="nav-symbol folder" aria-hidden="true"></span>'}<div>
-          <div class="project-title"><a class="link-strong" href="#/projects/${row.id}"${drag}>${esc(row.data.name)}</a>
-            ${gitlabLink(row.data)}${count ? `${badge("Thư mục")}<span class="tree-count">${count} mục con</span>` : ""}</div>
+          <div class="project-title">${drag}<a class="link-strong" href="#/projects/${row.id}" draggable="false">${esc(row.data.name)}</a>
+            ${gitlabLink(row.data)}${count ? `<span class="tree-count">${count} mục con</span>` : ""}</div>
           ${(manage || depth === 0) && row.data.purpose ? `<span class="tree-subtitle record-text">${esc(row.data.purpose)}</span>` : ""}
         </div></div>
         <div>${statusBadge(row.data.status)}</div><div>${progress(glance.get(row.id).progress)}
@@ -319,7 +321,7 @@ function filteredTree(revealMatches = false) {
   const visibleIds = new Set(matches.map(({ id }) => id));
   return `<div class="project-tree-tools"><div>
     <p class="muted text-small" role="status">${countLabel(matches.filter(({ id }) => leafProjects.has(id)).length)} dự án</p>
-    ${matches.length > 1 ? '<p class="tree-drag-help muted text-small">Kéo tên dự án vào dự án cha mới.</p>' : ""}</div>
+    ${matches.length > 1 ? '<p class="tree-drag-help muted text-small">Dùng tay nắm cạnh tên để kéo sang dự án cha mới.</p>' : ""}</div>
     <button type="button" class="button secondary compact" id="toggle-all-projects" hidden></button></div>` +
     tree(grouped.project, { match: ({ id }) => visibleIds.has(id), manage: true });
 }
@@ -426,7 +428,7 @@ function projectOverview(row, readOnly = false) {
         <p id="${noteId}" class="record-text muted project-note">${text(row.data.note)}</p>
         <button type="button" class="button secondary compact project-note-toggle" data-note-toggle
           aria-controls="${noteId}" aria-expanded="false" hidden>Xem thêm</button>
-      </div>`), folder ? `<div class="status-line">${badge("Thư mục")}${statusBadge(row.data.status)}</div>` : statusBadge(row.data.status))}
+      </div>`), statusBadge(row.data.status))}
     ${panel("Dự án con", statusCounts(projectCountsByStatus(descendants)) +
       (children.length ? tree(grouped.project, { root: id, manage: !readOnly, readOnly }) : empty("Chưa có dự án con")),
       readOnly ? "" : button("+ Dự án con", "edit", { kind: "project", project: id }), `${descendants.length} dự án trong nhánh`)}
@@ -464,27 +466,48 @@ function showProjectPreview(id) {
 }
 
 function hideProjectPreviewTooltip() {
+  clearTimeout(previewHideTimer);
   previewTrigger?.removeAttribute("aria-describedby");
   previewTrigger = null;
   previewTooltip.hidden = true;
 }
 
+function hasPreviewSelection() {
+  const selection = window.getSelection();
+  return selection && !selection.isCollapsed &&
+    (previewTooltip.contains(selection.anchorNode) || previewTooltip.contains(selection.focusNode));
+}
+
+function schedulePreviewTooltipHide(nextTarget) {
+  if (!previewTrigger || previewTrigger.contains(nextTarget) || previewTooltip.contains(nextTarget)) return;
+  clearTimeout(previewHideTimer);
+  previewHideTimer = setTimeout(() => {
+    if (!hasPreviewSelection()) hideProjectPreviewTooltip();
+  }, 300);
+}
+
 function showProjectPreviewTooltip(trigger) {
-  if (previewDialog.open || dialog.open || draggedProjectId || trigger === previewTrigger) return;
+  if (previewDialog.open || dialog.open || draggedProjectId) return;
+  if (trigger === previewTrigger) {
+    clearTimeout(previewHideTimer);
+    return;
+  }
   const row = byId.get(trigger.dataset.id);
   if (!row) return;
   hideProjectPreviewTooltip();
   previewTrigger = trigger;
   trigger.setAttribute("aria-describedby", previewTooltip.id);
   $("p", previewTooltip).textContent = row.data.note || "None";
+  previewTooltip.style.maxHeight = "";
   previewTooltip.hidden = false;
   const anchor = trigger.getBoundingClientRect();
   const margin = 8;
   const left = Math.max(margin, Math.min(anchor.left, document.documentElement.clientWidth - previewTooltip.offsetWidth - margin));
-  const maxTop = window.innerHeight - previewTooltip.offsetHeight - margin;
-  const below = anchor.bottom + margin;
-  const above = anchor.top - previewTooltip.offsetHeight - margin;
-  const top = Math.max(margin, Math.min(below <= maxTop ? below : above, maxTop));
+  const below = window.innerHeight - anchor.bottom - margin * 2;
+  const above = anchor.top - margin * 2;
+  const showBelow = previewTooltip.offsetHeight <= below || below >= above;
+  previewTooltip.style.maxHeight = `${Math.max(0, showBelow ? below : above)}px`;
+  const top = showBelow ? anchor.bottom + margin : anchor.top - margin - previewTooltip.offsetHeight;
   previewTooltip.style.left = `${left}px`;
   previewTooltip.style.top = `${top}px`;
 }
@@ -533,10 +556,8 @@ function assignmentRow(row, title = "") {
 }
 
 function assignmentList(rows) {
-  return rows.length ? list(dateSorted(rows).map((row) => {
-    const id = row.data.project_id;
-    return assignmentRow(row, projectLink(id) + (leafProjects.has(id) ? "" : ` ${badge("Thư mục")}`));
-  })) : empty("Chưa có phân công");
+  return rows.length ? list(dateSorted(rows).map((row) => assignmentRow(row, projectLink(row.data.project_id)))) :
+    empty("Chưa có phân công");
 }
 
 function projectAssignmentList(rows) {
@@ -1472,7 +1493,7 @@ content.addEventListener("pointerover", (event) => {
 });
 
 content.addEventListener("pointerout", (event) => {
-  if (previewTrigger && !previewTrigger.contains(event.relatedTarget)) hideProjectPreviewTooltip();
+  if (previewTrigger?.contains(event.target)) schedulePreviewTooltipHide(event.relatedTarget);
 });
 
 content.addEventListener("focusin", (event) => {
@@ -1480,13 +1501,24 @@ content.addEventListener("focusin", (event) => {
 });
 
 content.addEventListener("focusout", (event) => {
-  if (event.target === previewTrigger) hideProjectPreviewTooltip();
+  if (event.target === previewTrigger) schedulePreviewTooltipHide(event.relatedTarget);
 });
 
+previewTooltip.addEventListener("pointerenter", () => clearTimeout(previewHideTimer));
+previewTooltip.addEventListener("pointerleave", (event) => schedulePreviewTooltipHide(event.relatedTarget));
+document.addEventListener("pointerdown", (event) => {
+  if (previewTrigger && !previewTrigger.contains(event.target) && !previewTooltip.contains(event.target)) {
+    hideProjectPreviewTooltip();
+  } else if (previewTooltip.contains(event.target)) {
+    clearTimeout(previewHideTimer);
+  }
+});
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") hideProjectPreviewTooltip();
 });
-window.addEventListener("scroll", hideProjectPreviewTooltip, { capture: true, passive: true });
+window.addEventListener("scroll", () => {
+  if (!hasPreviewSelection()) hideProjectPreviewTooltip();
+}, { capture: true, passive: true });
 window.addEventListener("resize", hideProjectPreviewTooltip);
 
 previewDialog.addEventListener("close", () => {

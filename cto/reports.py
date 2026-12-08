@@ -140,7 +140,7 @@ def report(view, scope, requested, include_children, person_id=None):
     if scope != "people":
         rows = [["Dự án", "Dự án cha", "Mục đích", "Ghi chú", "Trạng thái", "Tiến độ",
                  "Nhân sự hiện tại", "Mục tiêu quá hạn", "Rủi ro ≥ 15", "Đánh giá mới nhất (1–5)", "Ngày đánh giá",
-                 "Link GitLab", "Loại bản ghi", "Độ bận dự án"]]
+                 "Link GitLab", "Độ bận dự án"]]
         for key in projects:
             data = records[key]["data"]
             related = by_project[key]
@@ -158,8 +158,7 @@ def report(view, scope, requested, include_children, person_id=None):
             rows.append([display_paths[key], name(data["parent_id"]), data["purpose"], data["note"],
                          d.PROJECT_STATES[data["status"]], progress / 100 if progress is not None else None,
                          *metrics, latest.get("score") if leaf else None, latest.get("date") if leaf else None,
-                         data["gitlab_url"], "Dự án" if leaf else "Thư mục",
-                         d.PROJECT_LOADS.get(data["load"], "Chưa đánh giá") if leaf else None])
+                         data["gitlab_url"], d.PROJECT_LOADS.get(data["load"], "Chưa đánh giá") if leaf else None])
         sheets.append(("Dự án", rows, (6,)))
         details = [
             ("goal", "Mục tiêu", ["Mục tiêu", "Loại", "Tiến độ", "Hạn", "Ghi chú"],

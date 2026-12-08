@@ -12,11 +12,11 @@
   --radius: 14px;
 }
 * { box-sizing: border-box; }
-body { margin: 0; min-width: 320px; }
-a { color: var(--primary); text-decoration: none; }
+body { margin: 0; min-width: 320px; user-select: text; }
+a { color: var(--primary); text-decoration: none; -webkit-user-drag: none; }
 a:hover { text-decoration: underline; }
 button, input, select, textarea { font: inherit; }
-button { cursor: pointer; }
+button { cursor: pointer; user-select: text; }
 button:disabled { opacity: .55; cursor: wait; }
 [hidden] { display: none !important; }
 :focus-visible { outline: 3px solid #6878ef; outline-offset: 3px; }
@@ -156,8 +156,9 @@ progress::-moz-progress-bar { background: #6357e7; border-radius: 9px; }
 .document-action .report { margin: 0; }
 .star-action { font-size: 1.15rem; line-height: 1; }
 .star-action[aria-pressed="true"] { background: #fff3d6; color: #8c5607; border-color: #e9ce8b; }
-[data-project-drag] { cursor: grab; }
-[data-project-drag]:active { cursor: grabbing; }
+.project-drag-handle { display: none; flex: 0 0 auto; width: 18px; color: var(--muted); cursor: grab; user-select: none; }
+.project-drag-handle:active { cursor: grabbing; }
+@media (pointer: fine) { .project-drag-handle { display: inline-grid; place-items: center; } }
 .project-drop-target { background: #e9eaff; box-shadow: inset 0 0 0 2px #7469da; }
 .tree ul .tree-row { min-height: 51px; }
 .tree-info { display: flex; align-items: flex-start; gap: 8px; min-width: 0; overflow-wrap: anywhere; }
@@ -231,6 +232,7 @@ progress::-moz-progress-bar { background: #6357e7; border-radius: 9px; }
 .field-help { position: relative; display: inline-flex; }
 .field-help button { padding: 0; border: 0; width: 18px; height: 18px; border-radius: 50%; background: #eef0ff; color: #455384; font-size: .75rem; font-weight: 700; }
 .field-help [role=tooltip] { position: absolute; z-index: 2; bottom: calc(100% + 5px); left: 0; width: min(12rem, 50vw); padding: 6px 9px; border-radius: 6px; background: #23344e; color: white; font-weight: 500; white-space: normal; visibility: hidden; }
+.field-help [role=tooltip]::after { content: ""; position: absolute; top: 100%; left: 0; width: 20px; height: 5px; }
 .field-help:is(:hover, :focus-within) [role=tooltip] { visibility: visible; }
 .role-options + .help { margin-top: 6px; }
 .check { display: flex; align-items: center; gap: 8px; font-weight: 550; }
@@ -272,7 +274,7 @@ dialog { max-height: min(90vh, 850px); width: min(580px, calc(100vw - 24px)); pa
 dialog::backdrop { background: #131d36a0; }
 #project-preview { width: min(960px, calc(100vw - 24px)); }
 #project-preview-title { overflow-wrap: anywhere; min-width: 0; }
-.project-preview-tooltip { position: fixed; pointer-events: none; z-index: 9; width: min(25rem, calc(100vw - 16px)); max-height: calc(100vh - 16px); overflow: hidden; padding: 10px 12px; border-radius: 8px; background: #23344e; box-shadow: 0 4px 16px #1b2a4240; color: white; font-size: .88rem; }
+.project-preview-tooltip { position: fixed; z-index: 9; width: min(25rem, calc(100vw - 16px)); max-height: calc(100vh - 16px); overflow: hidden; padding: 10px 12px; border-radius: 8px; background: #23344e; box-shadow: 0 4px 16px #1b2a4240; color: white; font-size: .88rem; }
 .project-preview-tooltip p { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 20; white-space: break-spaces; overflow: hidden; }
 .dialog-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 15px 18px; border-bottom: 1px solid var(--line); }
 .dialog-fields { padding: 17px 18px; }

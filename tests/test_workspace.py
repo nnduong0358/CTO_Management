@@ -100,11 +100,17 @@ class WorkspaceTest(unittest.TestCase):
             view = self.store.view()
             self.assertEqual(view["portfolio"]["people"][person["id"]]["label"], "Rất cao")
             workbook = report(view, "people", [], include_children=True)
+            project_workbook = report(view, "projects", [folder["id"]], include_children=True)
         with ZipFile(io.BytesIO(workbook)) as book:
             roster = book.read("xl/worksheets/sheet1.xml").decode()
             self.assertIn('<c r="G2"><v>2</v></c>', roster)
             self.assertIn('<c r="H2"><v>4</v></c>', roster)
             self.assertNotIn("Hệ thống ngưng vận hành", roster)
+        with ZipFile(io.BytesIO(project_workbook)) as book:
+            project_sheet = book.read("xl/worksheets/sheet1.xml").decode()
+            self.assertIn("Nhóm hệ thống", project_sheet)
+            self.assertNotIn("Thư mục", project_sheet)
+            self.assertNotIn('r="G2"', project_sheet)
         self.assertEqual(validate_snapshot(self.store.export())[0][person["id"]]["data"]["address"], "Hà Nội")
 
     def test_v6_records_receive_contact_and_load_defaults(self):
