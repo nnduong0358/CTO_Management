@@ -164,7 +164,7 @@ NOTE = string("Ghi chú", 10000)
 PROGRESS = integer("Tiến độ", 0, 100)
 WORKLOAD_VALUE = integer("Điểm độ bận", 1, 2**31 - 1)
 FIELDS = {
-    "project": {"name": TITLE, "purpose": string("Mục đích", 4000, preserve_format=True),
+    "project": {"name": TITLE, "purpose": string("Thông tin", 4000, preserve_format=True),
                 "note": string("Ghi chú", 10000, preserve_format=True), "status": choice("Trạng thái", PROJECT_STATES),
                 "parent_id": reference("Dự án cha"), "progress": PROGRESS, "gitlab_url": gitlab_url,
                 "pinned": pinned, "load": project_load, "deadline": day("Deadline"),

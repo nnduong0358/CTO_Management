@@ -34,7 +34,7 @@ const riskStates = { open: "Đang theo dõi", mitigating: "Đang xử lý", reso
 const reviewTypes = { project: "Dự án", person: "Nhân sự" };
 const actionNames = { create: "Thêm", update: "Chỉnh sửa", delete: "Xóa mềm", close: "Đóng", reopen: "Mở lại", transfer: "Điều chuyển", undo: "Hoàn tác" };
 const fieldNames = {
-  name: "Tên", status: "Trạng thái", note: "Ghi chú / nhận xét", purpose: "Mục đích",
+  name: "Tên", status: "Trạng thái", note: "Ghi chú / nhận xét", purpose: "Thông tin",
   parent_id: "Dự án cha", project_id: "Dự án", person_id: "Nhân sự", owner_id: "Phụ trách",
   role: "Vai trò", start: "Bắt đầu", end: "Kết thúc", progress: "Tiến độ", due: "Hạn",
   type: "Loại", date: "Ngày", score: "Điểm", likelihood: "Khả năng", impact: "Ảnh hưởng",
@@ -97,7 +97,7 @@ const statusBadge = (status) => badge(states[status], status);
 const projectDeadline = (row) => scheduledProjectStates.has(row.data.status) ? row.data.deadline : null;
 
 function deadlineBadge(day) {
-  if (!day) return badge("Chưa có deadline");
+  if (!day) return badge("Chưa đặt deadline");
   const left = dayNumber(day) - dayNumber(state.today);
   const tone = left < 0 ? "high" : left <= 3 ? "deadline-urgent" : left <= 7 ? "warn" : "";
   const remaining = left < 0 ? "Quá hạn" : left === 0 ? "Hôm nay" : `Còn ${left} ngày`;
@@ -108,10 +108,10 @@ function projectOrder(a, b) {
   if (a.data.pinned !== b.data.pinned) return a.data.pinned ? -1 : 1;
   const first = projectDeadline(a);
   const second = projectDeadline(b);
-  if (first === second) return 0;
-  if (!first) return 1;
-  if (!second) return -1;
-  return first.localeCompare(second);
+  if (first && second) return first.localeCompare(second);
+  if (first) return -1;
+  if (second) return 1;
+  return Number(scheduledProjectStates.has(b.data.status)) - Number(scheduledProjectStates.has(a.data.status));
 }
 const button = (caption, command, args = {}, style = "secondary") => {
   const attributes = Object.entries(args).map(([key, value]) => ` data-${key}="${esc(value)}"`).join("");
@@ -348,7 +348,7 @@ function projectsPage() {
   return heading("Dự án", "Quản lý danh mục dự án theo cấu trúc cha – con.",
     button("+ Dự án mới", "edit", { kind: "project" }, "primary")) +
     `<section class="panel"><div class="toolbar">
-      <label class="control">Tìm dự án<input id="project-query" type="search" value="${esc(projectFilter.query)}" placeholder="Tên hoặc mục đích"></label>
+      <label class="control">Tìm dự án<input id="project-query" type="search" value="${esc(projectFilter.query)}" placeholder="Tên hoặc thông tin"></label>
       <label class="control">Trạng thái<select id="project-status" aria-label="Trạng thái">${options({ all: "Tất cả", open: "Đang mở", ...statusOptions }, projectFilter.status)}</select></label>
     </div>${statusCounts(counts)}<div id="project-tree">${filteredTree()}</div></section>`;
 }
@@ -471,7 +471,7 @@ function projectOverview(row, readOnly = false) {
   const folder = !leafProjects.has(id);
   const overrides = Object.entries(roles).filter(([role]) => Object.hasOwn(row.data.role_loads, role));
   return `<div${folder ? "" : ' class="dual"'}><div>
-    ${panel("Hồ sơ dự án", section(`<div class="summary-block"><h3>Mục đích</h3><p class="record-text">${text(row.data.purpose)}</p></div>
+    ${panel("Hồ sơ dự án", section(`<div class="summary-block"><h3>Thông tin</h3><p class="record-text">${text(row.data.purpose)}</p></div>
       <div class="summary-block"><h3>Ghi chú</h3>
         <p id="${noteId}" class="record-text muted project-note">${text(row.data.note)}</p>
         <button type="button" class="button secondary compact project-note-toggle" data-note-toggle
@@ -595,8 +595,12 @@ function assignmentActions(row) {
   return transfer + editActions(row);
 }
 
+function assignmentPeriod(a) {
+  return `${dateLabel(a.start)} → ${a.end ? dateLabel(a.end) : "Không giới hạn"}`;
+}
+
 function assignmentDescription(a) {
-  return `<p class="muted text-small">${dateLabel(a.start)} → ${a.end ? dateLabel(a.end) : "Không giới hạn"}</p>
+  return `<p class="muted text-small">${assignmentPeriod(a)}</p>
     ${a.note ? `<p class="record-text">${esc(a.note)}</p>` : ""}`;
 }
 
@@ -645,11 +649,11 @@ function projectAssignmentList(rows) {
     }
     const tags = [...phases].sort((a, b) => a[1] - b[1]).map(([role, phase]) =>
       assignmentRoleBadge(first.data.project_id, role, phase, true)).join("");
-    const samePeriod = assignments.every(({ data }) => data.start === first.data.start && data.end === first.data.end);
-    return listRow(`<div class="status-line"><h3>${personLink(person)}</h3>${workload}${tags}</div>
-      <details class="assignment-details"><summary>Chi tiết phân công</summary>
-        ${list(assignments.map((row) => assignmentRow(row)))}</details>`,
-    samePeriod ? button("Sửa", "edit", { id: first.id }, "secondary compact") : "");
+    const target = { person, project: first.data.project_id };
+    const edit = button("Sửa", "choose-assignment", { ...target, action: "edit" }, "secondary compact");
+    const transfer = assignments.some(({ data }) => assignmentPhase(data) < 2) ?
+      button("Điều chuyển", "choose-assignment", { ...target, action: "transfer" }, "secondary compact") : "";
+    return listRow(`<div class="status-line"><h3>${personLink(person)}</h3>${workload}${tags}</div>`, transfer + edit);
   }));
 }
 
@@ -926,7 +930,7 @@ function reportsPage() {
       <p class="form-error" id="report-error" hidden role="alert"></p>
       <div class="actions"><button class="button primary">Tải báo cáo .xlsx</button></div>
     </form>`))}
-    ${panel("Nội dung báo cáo", section(`<div class="summary-block"><h3>Dự án</h3><p class="muted">Mục đích, ghi chú, tiến độ, mục tiêu, rủi ro và cột mốc.</p></div>
+    ${panel("Nội dung báo cáo", section(`<div class="summary-block"><h3>Dự án</h3><p class="muted">Thông tin, ghi chú, tiến độ, mục tiêu, rủi ro và cột mốc.</p></div>
       <div class="summary-block"><h3>Nhân sự</h3><p class="muted">Danh bạ, phân công theo thời gian và kết quả đánh giá.</p></div>
       <div class="summary-block"><h3>Dữ liệu báo cáo</h3><p class="muted">Gồm dự án đã đóng, phân công đã kết thúc và mục tiêu, rủi ro kế thừa. Tiến độ dự án do người dùng nhập.</p></div>`))}
     </div>`;
@@ -1101,7 +1105,7 @@ function quickEditProject(id) {
       ${projectStatusField(project.data)}
       ${projectLoadFields(project)}
       ${projectScheduleFields(project.data)}
-      ${textarea("Mục đích", "purpose", project.data.purpose, 4000)}
+      ${textarea("Thông tin", "purpose", project.data.purpose, 4000)}
       ${textarea("Ghi chú", "note", project.data.note, 10000)}
     </div>`, async (form) => {
       const data = { ...project.data, name: formValue(form, "name"), purpose: form.get("purpose"),
@@ -1275,7 +1279,7 @@ function recordForm(args) {
         row ? d.parent_id : args.project, "Dự án cấp cao nhất") +
       projectScheduleFields(d) +
       input("Link GitLab", "gitlab_url", d.gitlab_url, { type: "url", maxlength: 2048, placeholder: "https://gitlab.example.com/nhom/du-an" }) +
-      textarea("Mục đích", "purpose", d.purpose, 4000) + note,
+      textarea("Thông tin", "purpose", d.purpose, 4000) + note,
     person: () => nameInput("Họ và tên") +
       input("Email", "email", d.email, { type: "email", maxlength: 254 }) +
       (row ? "" : `<div id="person-name-matches" class="person-matches wide" hidden>
@@ -1394,6 +1398,32 @@ function confirmPurge(id, kind) {
     }, "Xóa hẳn", true);
 }
 
+function chooseAssignment({ person, project, action }) {
+  const transferring = action === "transfer";
+  const rows = dateSorted(relevant(project, "assignment").filter(({ data }) => data.person_id === person))
+    .sort((a, b) => assignmentPhase(a.data) - assignmentPhase(b.data));
+  const choices = new Map();
+  for (const { id, data } of rows) {
+    if (transferring && assignmentPhase(data) === 2) continue;
+    const key = transferring ? id : `${data.start}/${data.end ?? ""}`;
+    if (!choices.has(key)) choices.set(key, { id, period: assignmentPeriod(data), roles: [] });
+    choices.get(key).roles.push(roles[data.role]);
+  }
+  const open = (id) => transferring ? transferForm(id) : recordForm({ id });
+  if (!choices.size) return;
+  if (choices.size === 1) {
+    open(choices.values().next().value.id);
+    return;
+  }
+  const options = Object.fromEntries([...choices.values()].map(({ id, period, roles }) =>
+    [id, `${roles.join(", ")} · ${period}`]));
+  const label = transferring ? "Vai trò và kỳ điều chuyển" : "Kỳ phân công cần sửa";
+  openDialog(transferring ? "Chọn vai trò điều chuyển" : "Chọn kỳ phân công",
+    `<div class="form-stack"><p><strong>${esc(name(person))}</strong></p>
+      ${select(label, "assignment_id", options, "", "Chọn phân công", true)}</div>`,
+    async (form) => ({ next: () => open(formValue(form, "assignment_id")) }), "Tiếp tục");
+}
+
 function transferForm(id) {
   const a = byId.get(id)?.data;
   if (!a) return;
@@ -1404,7 +1434,7 @@ function transferForm(id) {
   }
   const revision = state.revision;
   openDialog("Điều chuyển nhân sự",
-    `<div class="form-stack"><p class="info-box">${esc(name(a.person_id))} · đang phân công tại ${esc(name(a.project_id))}</p>
+    `<div class="form-stack"><p class="info-box">${esc(name(a.person_id))} · ${roles[a.role]} · ${esc(name(a.project_id))}</p>
       <div class="form-grid">${select("Hình thức", "mode", { temporary: "Tạm thời", permanent: "Lâu dài" }, "temporary")}
       ${select("Dự án đích", "project_id", destinations, "", "Chọn dự án đích", true)}
       ${select("Vai trò tại dự án đích", "role", roles, a.role)}
@@ -1467,6 +1497,7 @@ async function download(path, payload, fallback) {
 const commands = {
   cancel: () => requestEditorClose(),
   edit: recordForm,
+  "choose-assignment": chooseAssignment,
   "quick-edit-project": ({ id }) => quickEditProject(id),
   "edit-workload": editWorkloadSettings,
   "reset-workload-fields": () => {
@@ -1591,6 +1622,10 @@ dialogForm.addEventListener("submit", async (event) => {
   try {
     const result = await dialogAction(form);
     dialog.close();
+    if (result.next) {
+      result.next();
+      return;
+    }
     if (result.refresh) await refresh();
     if (result.go && location.hash !== result.go) location.hash = result.go;
     else {

@@ -124,8 +124,6 @@ main { max-width: 1600px; margin: 0 auto; padding: 30px 34px 52px; outline: none
 .list-row:last-child { border-bottom: 0; }
 .list-row h3, .list-row p { overflow-wrap: anywhere; }
 .list-row .muted { margin-top: 3px; }
-.assignment-details summary { color: var(--primary); font-size: .88rem; cursor: pointer; }
-.assignment-details .list-row { padding: 8px 0; }
 .stack { display: grid; gap: 7px; }
 .project-status-counts { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px 14px; margin: 0; padding: 12px 16px; }
 .project-status-counts > div { display: flex; align-items: center; justify-content: space-between; gap: 6px; }

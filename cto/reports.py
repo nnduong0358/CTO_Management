@@ -138,7 +138,7 @@ def report(view, scope, requested, include_children, person_id=None):
     display_paths = {key: path(key) for key in {row["id"] for row in groups["project"]}}
     sheets = []
     if scope != "people":
-        rows = [["Dự án", "Dự án cha", "Mục đích", "Ghi chú", "Trạng thái", "Tiến độ",
+        rows = [["Dự án", "Dự án cha", "Thông tin", "Ghi chú", "Trạng thái", "Tiến độ",
                  "Nhân sự hiện tại", "Mục tiêu quá hạn", "Rủi ro ≥ 15", "Đánh giá mới nhất (1–5)", "Ngày đánh giá",
                  "Link GitLab", "Độ bận dự án", "Deadline", "Nội dung Deadline",
                  "Độ bận theo vai trò", "Điểm độ bận tổng hợp"]]
