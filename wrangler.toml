@@ -1,0 +1,16 @@
+name = "cto-management"
+main = ".wrangler/cto-worker/worker.py"
+compatibility_date = "2026-12-01"
+compatibility_flags = ["python_workers"]
+workers_dev = true
+preview_urls = false
+
+[assets]
+directory = "web"
+binding = "ASSETS"
+run_worker_first = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "cto-workspace"
+database_id = "890f6695-e95a-4c01-b6a2-37d0a9ad93e7"

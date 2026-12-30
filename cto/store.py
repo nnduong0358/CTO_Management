@@ -1,6 +1,5 @@
-"""SQLite persistence, transactional changes and a replayable audit journal."""
+"""Workspace transactions, audit history and local SQLite persistence."""
 import json
-import sqlite3
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
@@ -25,82 +24,23 @@ OPTIONAL_FIELDS = {"project": {"gitlab_url": "", "pinned": False, "load": None, 
                    "person": {"phone": "", "address": ""}}
 
 
-class Store:
-    def __init__(self, filename):
-        self.filename = Path(filename)
-        self.filename.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        with self.connection(write=True) as conn:
-            version = conn.execute("PRAGMA user_version").fetchone()[0]
-            if version == 0:
-                for statement in SCHEMA.strip().split(";"):
-                    if statement.strip():
-                        conn.execute(statement)
-                conn.execute("INSERT INTO metadata VALUES ('revision', ?)", (d.new_id(),))
-                conn.execute(f"PRAGMA user_version = {d.VERSION}")
-            elif 1 <= version < d.VERSION:
-                records, events = validate_snapshot({**self._export(conn), "schema_version": version})
-                for row in records.values():
-                    self._write_record(conn, row)
-                conn.executemany("UPDATE events SET payload=? WHERE id=?",
-                                 ((json.dumps(event, ensure_ascii=False), event["id"]) for event in events))
-                self._bump_revision(conn)
-                conn.execute(f"PRAGMA user_version = {d.VERSION}")
-            elif version != d.VERSION:
-                raise RuntimeError(f"Phiên bản SQLite {version} chưa được hỗ trợ.")
-
-    @contextmanager
-    def connection(self, write=False):
-        conn = sqlite3.connect(self.filename, timeout=15, isolation_level=None)
-        try:
-            conn.execute("BEGIN IMMEDIATE" if write else "BEGIN")
-            yield conn
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
-        finally:
-            conn.close()
-
+class Workspace:
     @staticmethod
-    def _records(conn):
-        return {key: json.loads(payload) for key, payload in conn.execute("SELECT id, payload FROM records")}
-
-    @staticmethod
-    def _events(conn):
-        return [json.loads(row[0]) for row in conn.execute("SELECT payload FROM events ORDER BY seq")]
-
-    @staticmethod
-    def _revision(conn):
-        return conn.execute("SELECT value FROM metadata WHERE key='revision'").fetchone()[0]
-
-    @staticmethod
-    def _bump_revision(conn):
-        revision = d.new_id()
-        conn.execute("UPDATE metadata SET value=? WHERE key='revision'", (revision,))
-        return revision
+    def today():
+        return d.today()
 
     def _guard(self, conn, revision):
         if revision != self._revision(conn):
-            raise d.DomainError("Dữ liệu đã thay đổi ở cửa sổ khác. Hãy mở lại biểu mẫu trước khi lưu.", 409)
+            raise d.DomainError(d.REVISION_CONFLICT, 409)
 
     def view(self):
         with self.connection() as conn:
             records = list(self._records(conn).values())
-            when = d.today()
+            when = self.today()
             return {"revision": self._revision(conn), "today": when, "schema_version": d.VERSION,
                     "multi_role_assignments": True,
                     "records": records, "inherited": list(d.inherited_items(records)), "events": self._events(conn),
                     "portfolio": d.portfolio_stats(records, when)}
-
-    @staticmethod
-    def _write_record(conn, row):
-        conn.execute("INSERT INTO records VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload",
-                     (row["id"], json.dumps(row, ensure_ascii=False)))
-
-    @staticmethod
-    def _write_event(conn, event):
-        conn.execute("INSERT INTO events(id, payload) VALUES (?, ?)",
-                     (event["id"], json.dumps(event, ensure_ascii=False)))
 
     @staticmethod
     def _find(records, identifier, kind=None):
@@ -195,7 +135,7 @@ class Store:
                         action = "close" if is_inactive else "reopen"
             changes = [row]
             if kind == "project" and identifier is None and row["data"]["parent_id"]:
-                when = d.today()
+                when = self.today()
                 for assigned in records.values():
                     if assigned["kind"] != "assignment" or assigned["deleted"]:
                         continue
@@ -264,9 +204,7 @@ class Store:
             if any(event["id"] not in person_events and event["undo_of"] in person_events for event in events):
                 raise d.DomainError("Mốc lịch sử của hồ sơ được bản ghi khác tham chiếu.", 409)
 
-            conn.execute("PRAGMA secure_delete = ON")
-            conn.executemany("DELETE FROM events WHERE id=?", ((event_id,) for event_id in person_events))
-            conn.execute("DELETE FROM records WHERE id=?", (identifier,))
+            self._purge(conn, {identifier}, person_events, [])
             return {"revision": self._bump_revision(conn)}
 
     def purge_project(self, identifier, revision, confirmed):
@@ -297,11 +235,7 @@ class Store:
             if any(event["id"] not in erased and event["undo_of"] in erased for event in events):
                 raise d.DomainError("Lịch sử của dự án có mốc dùng chung với dữ liệu khác.", 409)
 
-            conn.execute("PRAGMA secure_delete = ON")
-            conn.executemany("DELETE FROM records WHERE id=?", ((key,) for key in removed))
-            conn.executemany("DELETE FROM events WHERE id=?", ((key,) for key in erased))
-            conn.executemany("UPDATE events SET payload=? WHERE id=?",
-                             ((json.dumps(event, ensure_ascii=False), event["id"]) for event in changed))
+            self._purge(conn, removed, erased, changed)
             return {"revision": self._bump_revision(conn)}
 
     def transfer(self, payload):
@@ -342,10 +276,9 @@ class Store:
     def undo(self, identifier, revision):
         with self.connection(write=True) as conn:
             self._guard(conn, revision)
-            found = conn.execute("SELECT payload FROM events WHERE id=?", (identifier,)).fetchone()
-            if found is None:
+            event = self._event(conn, identifier)
+            if event is None:
                 raise d.DomainError("Không tìm thấy thay đổi.", 404)
-            event = json.loads(found[0])
             records = self._records(conn)
             after = []
             for change in event["changes"]:
@@ -368,14 +301,98 @@ class Store:
         with self.connection(write=True) as conn:
             self._guard(conn, revision)
             preserved = preserve(self._export(conn))
-            conn.execute("DELETE FROM records")
-            conn.execute("DELETE FROM events")
+            self._clear(conn)
             for row in records.values():
                 self._write_record(conn, row)
             for event in events:
                 self._write_event(conn, event)
             return {"revision": self._bump_revision(conn), "preserved": str(preserved)}
 
+
+
+class Store(Workspace):
+    def __init__(self, filename):
+        self.filename = Path(filename)
+        self.filename.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        with self.connection(write=True) as conn:
+            version = conn.execute("PRAGMA user_version").fetchone()[0]
+            if version == 0:
+                for statement in SCHEMA.strip().split(";"):
+                    if statement.strip():
+                        conn.execute(statement)
+                conn.execute("INSERT INTO metadata VALUES ('revision', ?)", (d.new_id(),))
+                conn.execute(f"PRAGMA user_version = {d.VERSION}")
+            elif 1 <= version < d.VERSION:
+                records, events = validate_snapshot({**self._export(conn), "schema_version": version})
+                for row in records.values():
+                    self._write_record(conn, row)
+                conn.executemany("UPDATE events SET payload=? WHERE id=?",
+                                 ((json.dumps(event, ensure_ascii=False), event["id"]) for event in events))
+                self._bump_revision(conn)
+                conn.execute(f"PRAGMA user_version = {d.VERSION}")
+            elif version != d.VERSION:
+                raise RuntimeError(f"Phiên bản SQLite {version} chưa được hỗ trợ.")
+
+    @contextmanager
+    def connection(self, write=False):
+        import sqlite3
+
+        conn = sqlite3.connect(self.filename, timeout=15, isolation_level=None)
+        try:
+            conn.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    @staticmethod
+    def _records(conn):
+        return {key: json.loads(payload) for key, payload in conn.execute("SELECT id, payload FROM records")}
+
+    @staticmethod
+    def _events(conn):
+        return [json.loads(row[0]) for row in conn.execute("SELECT payload FROM events ORDER BY seq")]
+
+    @staticmethod
+    def _revision(conn):
+        return conn.execute("SELECT value FROM metadata WHERE key='revision'").fetchone()[0]
+
+    @staticmethod
+    def _bump_revision(conn):
+        revision = d.new_id()
+        conn.execute("UPDATE metadata SET value=? WHERE key='revision'", (revision,))
+        return revision
+
+    @staticmethod
+    def _write_record(conn, row):
+        conn.execute("INSERT INTO records VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload",
+                     (row["id"], json.dumps(row, ensure_ascii=False)))
+
+    @staticmethod
+    def _write_event(conn, event):
+        conn.execute("INSERT INTO events(id, payload) VALUES (?, ?)",
+                     (event["id"], json.dumps(event, ensure_ascii=False)))
+
+    @staticmethod
+    def _event(conn, identifier):
+        found = conn.execute("SELECT payload FROM events WHERE id=?", (identifier,)).fetchone()
+        return json.loads(found[0]) if found is not None else None
+
+    @staticmethod
+    def _purge(conn, records, events, changed):
+        conn.execute("PRAGMA secure_delete = ON")
+        conn.executemany("DELETE FROM records WHERE id=?", ((key,) for key in records))
+        conn.executemany("DELETE FROM events WHERE id=?", ((key,) for key in events))
+        conn.executemany("UPDATE events SET payload=? WHERE id=?",
+                         ((json.dumps(event, ensure_ascii=False), event["id"]) for event in changed))
+
+    @staticmethod
+    def _clear(conn):
+        conn.execute("DELETE FROM records")
+        conn.execute("DELETE FROM events")
 
 def _timestamp(value):
     try:

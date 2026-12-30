@@ -6,6 +6,7 @@ from uuid import UUID, uuid4
 
 FORMAT = "cto-workspace"
 VERSION = 10
+REVISION_CONFLICT = "Dữ liệu đã thay đổi ở cửa sổ khác. Hãy mở lại biểu mẫu trước khi lưu."
 
 ROLES = {
     "backend": "Dev Backend", "frontend": "Dev Frontend", "tester": "Tester",

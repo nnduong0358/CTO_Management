@@ -71,7 +71,25 @@ Nên thêm thanh tiến độ (set thủ công, nhưng cho kéo thanh tiến đ�
   + Đã giao STG
   + Đã giao Live
   + Đã làm xong, đợi vận hành
+  + Đang vận hành nhưng chưa chính thức
   + Đang vận hành
   + Đã bị Reject nhưng vẫn vận hành
   + Tắt server, ngưng vận hành
   + Đã backup và xóa server
+- Dòng thời gian nên show theo kiểu timeline dạng biều đồ theo thời gian đi cho dễ nhìn.
+- Trong Dòng thời gian có lưu lại log thay đổi, tôi nghĩ nên tách nó ra 1 menu Log riêng đi.
+- Dự án nào có dự án con thì không được tính là 1 dự án nhé, chỉ xem nó như là 1 Folder thôi. Nó vẫn có các thông tin note detail như 1 dự án bình thường, nhưng tất cả các số liệu thống kê thì phải loại bỏ nó ra (thống kê số lượng dự án, số lượng dự án mà nhân sự tham dự nhớ trừ ra,...). "Thư mục" ở đây là ví dụ thôi, đùng có mà ghi hay đánh dấu nó vào Tool, nếu code hiện tại có thì bỏ đi.
+- Nhân sự nên có thêm ô nhập thông tin số điện thoại, địa chỉ nữa. Với nên hiển thị số dự án mà nhân sự đang tham gia.
+- Thêm trạng thái độ bận rộn dự án và nó sẽ được set thủ công. Dựa vào độ bận rộn của dự án mà tự động đánh giá ra độ bận rộn của nhân sự. Chi tiết thì bạn giúp tôi suy nghĩ đi. Và lưu ý là công thức đánh giá như nào thì ghi rõ ra nhé. và cho tôi sửa công thức/cách đánh giá.
+- Hiện nhiều chỗ trong Tool không cho bôi đen copy chữ. Sửa lại cho phép nó bôi đen và copy tất cả các chữ có trong Tool đi.
+- Dự án nào có status nào thấp hơn "đang vận hành" thì đều phải có chỗ set Deadline và nội dung Deadline như ghi chú vậy á và phải có thanh tiến độ. Và show nó ra ngoài danh sách để check nhanh luôn. Sắp xếp thứ tự Dự án theo Deadline từ Gần tới xa, tới chưa set Deadline, rồi đến không có deadline xếp dưới cùng. Tô màu theo thời gian Deadline sắp đến.
+- Dự án cha hiện đang tính "mục con", hãy bổ sung thêm số dự án nữa (dự án thực tế). VD như "4 mục con, 10 dự án".
+- Về độ bận rộn thì dự án nào cũng bận hết á, chỉ là ít hay nhiều thôi nên cái "không bận" là sai. Nên status nên là Thấp, Trung, Cao, Rất cao; Mặc định nếu chưa chọn gì hết thì cho đánh giá là thấp đi; Và do status chỉ có 4 nên ở mục tạo/sửa thì thay vì cho chọn dropdown thì cho chọn kiểu tick vào tag đi. Tương tự status của nhân sự là Thấp, Trung, Cao, Quá tải, nhưng áp dụng công thức tính cho hợp lý nhé. Status nhân sự nên để Tag có màu và show thêm ngay bên cạnh tên người đó để xem cho trực quan.
+- Trong 1 dự án thì độ bận rộn còn phụ thuộc vào vị trí nữa. VD trong 1 dự án Trung, nhưng tại vị trí Tester thì độ bận rộn cao, nhưng Dev thì lại thấp.
+- Độ bận rộn của "thư mục" là được tính tổng hợp từ các dự án, thư mục bên trong chứ không phải được setting thủ công.
+- Chi tiết dự án phần "Mục đích" tên đúng phải là "Thông tin" nhé.
+- Chi tiết phân công trong mục nhân sự khi có nhiều vai trò khác nhau là gì á? Nhiều vị trí khác nhau đơn giản là có 2 cái tag thôi mà? Mắc gì cần chi tiết?
+
+Các lưu ý khác:
+- Các dự án của công ty tôi đa số là maintain duy trì, fix bug, thêm chức năng mới cho các dự án đang hoạt động rồi thôi. Công việc của các dự án đó thì tùy yêu cầu/bug mà KH báo
+- Chỉ có 1 vài dự án (App, Site) là cần code thêm theo yêu cầu KH thôi.

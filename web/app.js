@@ -128,7 +128,7 @@ const listRow = (body, actions = "", done = false) => `<li class="list-row${done
 const progress = (value) => value === null ? "" :
   `<span class="progress"><progress max="100" value="${value}" aria-label="Tiến độ"></progress><strong>${value}%</strong>
     ${value === 100 ? badge("DONE", "done") : ""}</span>`;
-const restartMessage = "Máy chủ đang chạy phiên bản cũ. Hãy dừng chương trình Python, chạy lại python3 app.py rồi tải lại trang.";
+const restartMessage = "Phiên bản giao diện và máy chủ không khớp. Hãy cập nhật ứng dụng rồi tải lại trang.";
 
 async function api(path, data, download = false) {
   const headers = { "X-CTO-Workspace": "1" };
@@ -954,6 +954,13 @@ function backupPage() {
   if (backupLoading) return heading("Sao lưu & dữ liệu", "") + '<p class="loading">Đang đọc cài đặt…</p>';
   if (!backupSettings) return heading("Sao lưu & dữ liệu", "") + empty("Không đọc được cài đặt sao lưu", "", button("Thử lại", "reload-backup"));
   const config = backupSettings;
+  if (config.cloud) {
+    return heading("Sao lưu & dữ liệu", "Dữ liệu online lưu trên Cloudflare D1.") +
+      panel("Xuất và nhập dữ liệu", section(`<div class="form-stack">
+        <div class="actions">${button("Xuất dữ liệu JSON", "export-data")}${button("Nhập và ghi đè", "import-data", {}, "danger")}
+        ${config.has_backup ? button("Bản sao trước khi nhập", "export-previous-data") : ""}</div>
+        <p class="muted">Tệp nhập tối đa 8 MiB. Công cụ giữ một bản sao trước lần nhập gần nhất.</p></div>`));
+  }
   return heading("Sao lưu & dữ liệu", "Di chuyển dữ liệu hoặc thiết lập sao lưu hằng ngày.") +
     `<div class="settings-grid"><div>
       ${panel("Sao lưu hằng ngày", section(`<form id="backup-form" class="form-stack">
@@ -1466,6 +1473,7 @@ function importDialog() {
     <label class="check"><input type="checkbox" required>Tôi xác nhận ghi đè toàn bộ dữ liệu</label></div>`, async (form) => {
       const snapshot = await readJSON(form.get("snapshot"));
       const result = await api("import", { snapshot, revision });
+    if (backupSettings?.cloud) await loadBackup();
       return { message: `Đã nhập dữ liệu. Bản sao trước khi nhập nằm tại ${result.preserved}`, refresh: true };
     }, "Lưu và ghi đè");
 }
@@ -1534,6 +1542,7 @@ const commands = {
     });
   },
   "export-data": () => download("export", undefined, "cto-workspace.json"),
+  "export-previous-data": () => download("backup/export", undefined, "truoc-nhap.json"),
   "import-data": importDialog,
 };
 

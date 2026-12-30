@@ -11,3 +11,7 @@ truoc-nhap-*.json
 __pycache__/
 *.py[cod]
 .venv/
+.venv-workers/
+.wrangler/
+.dev.vars*
+python_modules/

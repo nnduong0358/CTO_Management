@@ -10,15 +10,14 @@ from threading import Thread
 from urllib.parse import parse_qs, urlsplit
 
 from cto import domain as d
+from cto.api import XLSX, workspace_report, write_workspace
 from cto.backups import Backups, encode_json
-from cto.reports import report
 from cto.store import Store
 
 BASE = Path(__file__).resolve().parent
 WEB = BASE / "web"
 MAX_BODY = 128 * 1024 * 1024
 FILES = {"/": "index.html", "/app.js": "app.js", "/styles.css": "styles.css"}
-XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 
 class LocalServer(ThreadingHTTPServer):
@@ -114,23 +113,6 @@ class Handler(BaseHTTPRequestHandler):
         if method == "POST" and api:
             payload = self.body()
             revision = payload.get("revision")
-            identifier = payload.get("id")
-            if route.path == "/api/save":
-                return self.json(store.save(payload))
-            if route.path == "/api/action":
-                return self.json(store.record_action(identifier, payload.get("action"), revision))
-            if route.path == "/api/person/purge":
-                return self.json(store.purge_person(identifier, revision, payload.get("confirmed")))
-            if route.path == "/api/project/purge":
-                return self.json(store.purge_project(identifier, revision, payload.get("confirmed")))
-            if route.path == "/api/transfer":
-                return self.json(store.transfer(payload))
-            if route.path == "/api/undo":
-                if not d.is_id(identifier):
-                    raise d.DomainError("Mã thay đổi không hợp lệ.")
-                return self.json(store.undo(identifier, revision))
-            if route.path == "/api/import":
-                return self.json(store.replace(payload.get("snapshot"), revision, backups.preserve))
             if route.path == "/api/backup":
                 return self.json(backups.configure(payload))
             if route.path == "/api/backup/run":
@@ -140,13 +122,8 @@ class Handler(BaseHTTPRequestHandler):
             if route.path == "/api/drive/disconnect":
                 return self.json(backups.disconnect(revision))
             if route.path == "/api/report":
-                scope = d.choice("Phạm vi báo cáo", {"all", "projects", "people"})(payload.get("scope"))
-                projects = payload.get("projects", [])
-                if not isinstance(projects, list) or not all(d.is_id(key) for key in projects):
-                    raise d.DomainError("Dự án được chọn không hợp lệ.")
-                person = d.reference("Nhân sự")(payload.get("person"))
-                output = report(store.view(), scope, projects, payload.get("children") is True, person)
-                return self.respond(200, output, XLSX, f"cto-bao-cao-{d.today()}.xlsx")
+                return self.respond(200, workspace_report(store, payload), XLSX, f"cto-bao-cao-{d.today()}.xlsx")
+            return self.json(write_workspace(store, route.path, payload, backups.preserve))
         raise d.DomainError("Không tìm thấy trang.", 404)
 
     def safe_route(self, method):
